@@ -38,6 +38,8 @@ class CorpusStore:
         if not pointer.exists():
             return None
         data = json.loads(pointer.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("version"), int):
+            raise ValueError(f"Corrupt current pointer for corpus {corpus_id}")
         return int(data["version"])
 
     def latest_version(self, corpus_id):
@@ -59,6 +61,8 @@ class CorpusStore:
         directory.mkdir(parents=True, exist_ok=True)
         if not self.version_dir(corpus_id, version).exists():
             raise ValueError(f"Version {version} of corpus {corpus_id} does not exist")
+        if not (self.version_dir(corpus_id, version) / "manifest.json").exists():
+            raise ValueError(f"Version {version} of corpus {corpus_id} has no manifest")
         tmp_path = directory / f".current-{uuid.uuid4().hex}.tmp"
         tmp_path.write_text(json.dumps({"version": int(version)}), encoding="utf-8")
         os.replace(tmp_path, self.pointer_path(corpus_id))
@@ -92,16 +96,19 @@ class CorpusStore:
                 if version is None:
                     continue
                 manifest = self.load_manifest(child.name, version)
-            except (ValueError, OSError, json.JSONDecodeError):
+            except (ValueError, OSError, json.JSONDecodeError, KeyError, TypeError, AttributeError):
                 continue
+            if not isinstance(manifest, dict):
+                continue
+            documents = manifest.get("documents") if isinstance(manifest.get("documents"), list) else []
             corpora.append(
                 {
                     "corpus_id": child.name,
                     "version": version,
                     "status": manifest.get("status"),
                     "created_at": manifest.get("created_at"),
-                    "documents": manifest.get("documents", []),
-                    "document_count": len(manifest.get("documents", [])),
+                    "documents": documents,
+                    "document_count": len(documents),
                 }
             )
         corpora.sort(key=lambda item: item.get("created_at") or "")

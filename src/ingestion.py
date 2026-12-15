@@ -60,7 +60,8 @@ class VectorDBIngestor:
             content = report_data.get("content") or {}
             chunks = content.get("chunks") or []
             if not chunks:
-                raise ValueError(f"Report {report_path.name} contains no chunks")
+                logger.warning("Skipping report %s with no chunks", report_path.name)
+                continue
             for chunk in chunks:
                 if not isinstance(chunk, dict) or not isinstance(chunk.get("text"), str) or not chunk["text"].strip():
                     raise ValueError(f"Report {report_path.name} contains an empty or malformed chunk")

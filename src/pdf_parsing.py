@@ -4,6 +4,7 @@ import time
 import logging
 import json
 import re
+import uuid
 from tabulate import tabulate
 from pathlib import Path
 from typing import Iterable, List
@@ -33,8 +34,8 @@ def _safe_stem(value):
 
 def _process_chunk(pdf_paths, pdf_backend, output_dir):
     parser = PDFParser(pdf_backend=pdf_backend, output_dir=output_dir)
-    parser.parse_and_export(pdf_paths)
-    return len(pdf_paths)
+    success_count, _failure_count = parser.parse_and_export(pdf_paths)
+    return success_count
 
 
 class PDFParser:
@@ -45,7 +46,7 @@ class PDFParser:
     ):
         self.pdf_backend = pdf_backend
         self.output_dir = Path(output_dir)
-        self.doc_converter = self._create_document_converter()
+        self.doc_converter = None
 
     def _create_document_converter(self) -> "DocumentConverter":
         from docling.document_converter import DocumentConverter, FormatOption
@@ -66,12 +67,14 @@ class PDFParser:
                 backend=self.pdf_backend
             )
         }
-        cache_key = f"{self.pdf_backend.__module__}.{self.pdf_backend.__qualname__}"
+        cache_key = f"{os.getpid()}:{self.pdf_backend.__module__}.{self.pdf_backend.__qualname__}"
         if cache_key not in _CONVERTERS:
             _CONVERTERS[cache_key] = DocumentConverter(format_options=format_options)
         return _CONVERTERS[cache_key]
 
     def convert_documents(self, input_doc_paths: List[Path]) -> Iterable[ConversionResult]:
+        if self.doc_converter is None:
+            self.doc_converter = self._create_document_converter()
         conv_results = self.doc_converter.convert_all(source=input_doc_paths)
         return conv_results
     
@@ -85,12 +88,13 @@ class PDFParser:
         if partial is not None:
             accepted.add(partial)
         for conv_res in conv_results:
-            raw_file = getattr(conv_res.input, "file", "")
-            if isinstance(raw_file, (str, os.PathLike)):
-                source_path = Path(str(raw_file))
-            else:
-                source_path = Path(str(getattr(raw_file, "name", "") or getattr(raw_file, "stem", "doc") or "doc"))
+            source_path = Path("document")
             try:
+                raw_file = getattr(conv_res.input, "file", "")
+                if isinstance(raw_file, (str, os.PathLike)):
+                    source_path = Path(str(raw_file))
+                else:
+                    source_path = Path(str(getattr(raw_file, "name", "") or getattr(raw_file, "stem", "doc") or "doc"))
                 if conv_res.status in accepted and conv_res.document is not None:
                     digest = _file_sha256(source_path) if source_path.exists() else hashlib.sha256(source_path.name.encode("utf-8")).hexdigest()
                     base_stem = re.sub(r"-[0-9a-f]{12}$", "", _safe_stem(source_path.stem), flags=re.IGNORECASE)
@@ -106,7 +110,7 @@ class PDFParser:
                         sha256=digest,
                     )
                     if self.output_dir is not None:
-                        tmp_path = self.output_dir / f".{document_id}.json.tmp"
+                        tmp_path = self.output_dir / f".{document_id}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
                         final_path = self.output_dir / f"{document_id}.json"
                         with tmp_path.open("w", encoding="utf-8") as fp:
                             json.dump(processed_report, fp, indent=2, ensure_ascii=False)
@@ -130,17 +134,16 @@ class PDFParser:
             normalized_data['content'] = []
             return normalized_data
         max_page = max(existing_pages)
-        empty_page_template = {
-            "content": [],
-            "page_dimensions": {}
-        }
+        if max_page > 100000:
+            _log.warning("Page number %s is implausibly large; leaving content unnormalized", max_page)
+            return data
         by_page = {}
         for entry in data['content']:
             if isinstance(entry, dict) and isinstance(entry.get('page'), int) and entry['page'] not in by_page:
                 by_page[entry['page']] = entry
         new_content = []
         for page_num in range(1, max_page + 1):
-            new_content.append(by_page.get(page_num, {"page": page_num, **empty_page_template}))
+            new_content.append(by_page.get(page_num, {"page": page_num, "content": [], "page_dimensions": {}}))
         normalized_data['content'] = new_content
         return normalized_data
 
@@ -157,11 +160,14 @@ class PDFParser:
         conv_results = self.convert_documents(input_doc_paths)
         success_count, failure_count = self.process_documents(conv_results=conv_results)
         elapsed_time = time.time() - start_time
+        if success_count + failure_count != total_docs:
+            raise RuntimeError(f"Conversion returned {success_count + failure_count} of {total_docs} documents.")
         if failure_count > 0:
             error_message = f"Failed converting {failure_count} out of {total_docs} documents."
             _log.error(error_message)
             raise RuntimeError(error_message)
         _log.info(f"{'#'*50}\nCompleted in {elapsed_time:.2f} seconds. Successfully converted {success_count}/{total_docs} documents.\n{'#'*50}")
+        return success_count, failure_count
 
     def parse_and_export_parallel(
         self,
@@ -239,14 +245,18 @@ class JsonReportProcessor:
         if sha256:
             metainfo['sha256'] = sha256
         metainfo['pages_amount'] = len(data.get('content') or data.get('pages') or [])
-        metainfo['text_blocks_amount'] = len(data.get('texts', []))
-        metainfo['tables_amount'] = len(data.get('tables', []))
-        metainfo['pictures_amount'] = len(data.get('pictures', []))
-        metainfo['equations_amount'] = len(data.get('equations', []))
-        metainfo['footnotes_amount'] = len([t for t in data.get('texts', []) if t.get('label') == 'footnote'])
+        metainfo['text_blocks_amount'] = len(data.get('texts') or [])
+        metainfo['tables_amount'] = len(data.get('tables') or [])
+        metainfo['pictures_amount'] = len(data.get('pictures') or [])
+        metainfo['equations_amount'] = len(data.get('equations') or [])
+        metainfo['footnotes_amount'] = len([t for t in (data.get('texts') or []) if isinstance(t, dict) and t.get('label') == 'footnote'])
         return metainfo
 
-    def expand_groups(self, body_children, groups):
+    def expand_groups(self, body_children, groups, _depth=0, _seen=None):
+        if groups is None:
+            groups = []
+        if _seen is None:
+            _seen = set()
         expanded_children = []
         for item in body_children:
             if isinstance(item, dict) and '$ref' in item:
@@ -264,16 +274,23 @@ class JsonReportProcessor:
                         expanded_children.append(item)
                         continue
                     group = groups[ref_num]
+                    if not isinstance(group, dict):
+                        _log.warning("Skipping non-object group %s", ref)
+                        continue
+                    if ref_num in _seen or _depth > 10:
+                        _log.warning("Skipping cyclic or overly nested group ref: %s", ref)
+                        continue
                     group_id = ref_num
-                    group_name = group.get('name', '')
-                    group_label = group.get('label', '')
-                    for child in group.get('children') or []:
+                    group_name = group.get('name', '') or ''
+                    group_label = group.get('label', '') or ''
+                    nested = self.expand_groups(group.get('children') or [], groups, _depth + 1, _seen | {ref_num})
+                    for child in nested:
                         if not isinstance(child, dict):
                             continue
                         child_copy = child.copy()
-                        child_copy['group_id'] = group_id
-                        child_copy['group_name'] = group_name
-                        child_copy['group_label'] = group_label
+                        child_copy.setdefault('group_id', group_id)
+                        child_copy.setdefault('group_name', group_name)
+                        child_copy.setdefault('group_label', group_label)
                         expanded_children.append(child_copy)
                 else:
                     expanded_children.append(item)
@@ -281,9 +298,20 @@ class JsonReportProcessor:
                 expanded_children.append(item)
         return expanded_children
     
+    @staticmethod
+    def _first_prov(item):
+        if not isinstance(item, dict):
+            return {}
+        prov = item.get('prov')
+        if not isinstance(prov, list) or not prov:
+            return {}
+        first = prov[0]
+        return first if isinstance(first, dict) else {}
+
     def _process_text_reference(self, ref_num, data):
-        text_item = data['texts'][ref_num]
-        item_type = text_item['label']
+        texts = data.get('texts') or []
+        text_item = texts[ref_num] if 0 <= ref_num < len(texts) and isinstance(texts[ref_num], dict) else {}
+        item_type = text_item.get('label') or 'text'
         content_item = {
             'text': text_item.get('text', ''),
             'type': item_type,
@@ -339,9 +367,9 @@ class JsonReportProcessor:
                         content_item['group_id'] = item['group_id']
                         content_item['group_name'] = item['group_name']
                         content_item['group_label'] = item['group_label']
-                    prov = text_item.get('prov') or []
-                    if prov and isinstance(prov[0].get('page_no'), int):
-                        page_num = prov[0]['page_no']
+                    prov = self._first_prov(text_item)
+                    if isinstance(prov.get('page_no'), int):
+                        page_num = prov['page_no']
                         target = ensure_page(page_num)
                     else:
                         _log.warning("Text item %s has no provenance; assigning to page %s", ref_num, last_page)
@@ -357,9 +385,9 @@ class JsonReportProcessor:
                         'type': 'table',
                         'table_id': ref_num
                     }
-                    prov = table_item.get('prov') or []
-                    if prov and isinstance(prov[0].get('page_no'), int):
-                        page_num = prov[0]['page_no']
+                    prov = self._first_prov(table_item)
+                    if isinstance(prov.get('page_no'), int):
+                        page_num = prov['page_no']
                         target = ensure_page(page_num)
                     else:
                         _log.warning("Table item %s has no provenance; assigning to page %s", ref_num, last_page)
@@ -373,11 +401,12 @@ class JsonReportProcessor:
                     picture_item = pictures[ref_num]
                     content_item = {
                         'type': 'picture',
-                        'picture_id': ref_num
+                        'picture_id': ref_num,
+                        'children': self._process_picture_block(picture_item, data) if isinstance(picture_item, dict) else []
                     }
-                    prov = picture_item.get('prov') or []
-                    if prov and isinstance(prov[0].get('page_no'), int):
-                        page_num = prov[0]['page_no']
+                    prov = self._first_prov(picture_item)
+                    if isinstance(prov.get('page_no'), int):
+                        page_num = prov['page_no']
                         target = ensure_page(page_num)
                     else:
                         _log.warning("Picture item %s has no provenance; assigning to page %s", ref_num, last_page)
@@ -390,57 +419,79 @@ class JsonReportProcessor:
 
     def assemble_tables(self, tables, data):
         assembled_tables = []
-        data_tables = data.get('tables') or []
+        data_tables = [entry for entry in (data.get('tables') or []) if isinstance(entry, dict)]
 
         def ref_of(entry):
+            if not isinstance(entry, dict):
+                return None
             try:
                 return int(str(entry.get('self_ref', '')).split('/')[-1])
             except (ValueError, AttributeError):
                 return None
 
-        by_ref = {}
-        for entry in data_tables:
-            if isinstance(entry, dict):
-                ref = ref_of(entry)
-                if ref is not None and ref not in by_ref:
-                    by_ref[ref] = entry
-        for i, table in enumerate(tables):
-            table_json_obj = table.model_dump()
-            table_md = self._table_to_md(table_json_obj)
-            table_html = table.export_to_html()
-            dumped_ref = ref_of(table_json_obj) if isinstance(table_json_obj, dict) else None
-            table_data = by_ref.get(dumped_ref) if dumped_ref is not None else None
-            if table_data is None and dumped_ref is None and i < len(data_tables):
-                table_data = data_tables[i]
-            if table_data is None:
-                _log.error("Skipping table %d: no matching data entry for self_ref %s", i, dumped_ref)
-                continue
-            prov = (table_data.get('prov') or [None])[0] or {}
-            table_page_num = prov.get('page_no', 0)
-            table_bbox = prov.get('bbox') or {}
-            table_bbox = [
-                table_bbox.get('l', 0),
-                table_bbox.get('t', 0),
-                table_bbox.get('r', 0),
-                table_bbox.get('b', 0)
-            ]
-            grid_data = table_data.get('data') or {}
-            nrows = grid_data.get('num_rows', 0)
-            ncols = grid_data.get('num_cols', 0)
+        objects = list(tables or [])
+        objects_by_ref = {}
+        dumped_by_index = []
+        for table in objects:
+            try:
+                dumped = table.model_dump()
+            except Exception:
+                dumped = {}
+            dumped_by_index.append(dumped)
+            dumped_ref = ref_of(dumped)
+            if dumped_ref is not None and dumped_ref not in objects_by_ref:
+                objects_by_ref[dumped_ref] = (table, dumped)
+        used_object_ids = set()
+        for i, table_data in enumerate(data_tables):
             ref_num = ref_of(table_data)
+            matched = None
+            if ref_num is not None and ref_num in objects_by_ref:
+                matched = objects_by_ref[ref_num]
+                used_object_ids.add(id(matched[0]))
+            elif ref_num is None and i < len(objects):
+                candidate = objects[i]
+                if id(candidate) not in used_object_ids:
+                    matched = (candidate, dumped_by_index[i])
+                    used_object_ids.add(id(candidate))
+            if matched is not None:
+                table_obj_source, table_json_obj = matched
+                table_md = self._table_to_md(table_json_obj)
+                try:
+                    table_html = table_obj_source.export_to_html()
+                except Exception:
+                    table_html = ""
+            else:
+                _log.warning("Table entry %d has no matching Docling object; synthesizing markdown from data grid", i)
+                table_json_obj = {"data": table_data.get('data') or {}}
+                table_md = self._table_to_md(table_json_obj)
+                table_html = ""
+            prov = self._first_prov(table_data)
+            table_page_num = prov.get('page_no', 0) if isinstance(prov.get('page_no'), int) else 0
+            bbox = prov.get('bbox') or {}
+            if not isinstance(bbox, dict):
+                bbox = {}
+            table_bbox = [bbox.get('l', 0), bbox.get('t', 0), bbox.get('r', 0), bbox.get('b', 0)]
+            grid_data = table_data.get('data') or {}
+            if not isinstance(grid_data, dict):
+                grid_data = {}
             if ref_num is None:
-                ref_num = dumped_ref if dumped_ref is not None else i
-            table_obj = {
-                'table_id': ref_num,
-                'page': table_page_num,
-                'bbox': table_bbox,
-                '#-rows': nrows,
-                '#-cols': ncols,
-                'markdown': table_md,
-                'html': table_html,
-                'json': table_json_obj
-            }
-            assembled_tables.append(table_obj)
+                ref_num = i
+            assembled_tables.append(
+                {
+                    'table_id': ref_num,
+                    'page': table_page_num,
+                    'bbox': table_bbox,
+                    '#-rows': grid_data.get('num_rows', 0),
+                    '#-cols': grid_data.get('num_cols', 0),
+                    'markdown': table_md,
+                    'html': table_html,
+                    'json': table_json_obj,
+                }
+            )
+        for table in objects:
+            if id(table) in used_object_ids:
+                continue
+            _log.warning("Docling table object has no matching data entry; skipping")
         return assembled_tables
 
     def _table_to_md(self, table):

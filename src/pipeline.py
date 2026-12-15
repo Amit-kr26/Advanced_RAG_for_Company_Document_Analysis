@@ -4,9 +4,11 @@ import re
 import shutil
 from pathlib import Path
 
+import faiss
+
 from src.ingestion import VectorDBIngestor
 from src.parsed_reports_merging import PageTextPreparation
-from src.pdf_parsing import PDFParser
+from src.pdf_parsing import PDFParser, _file_sha256
 from src.text_splitter import TextSplitter
 
 logger = logging.getLogger(__name__)
@@ -18,9 +20,12 @@ HEX12_PATTERN = re.compile(r"^[0-9a-f]{12}$")
 def derive_company_year(filename):
     stem = Path(filename).stem.replace("_", " ")
     stem = re.sub(r"-[0-9a-f]{12}(?:-[0-9a-f]{12})?\s*$", "", stem)
-    match = YEAR_PATTERN.search(stem)
-    year = int(match.group(0)) if match else None
-    company = YEAR_PATTERN.sub("", stem)
+    fy_matches = re.findall(r"(?i)\bfy[-\s]*((?:19|20)\d{2})\b", stem)
+    plain_matches = YEAR_PATTERN.findall(stem)
+    candidates = [int(value) for value in fy_matches + plain_matches]
+    year = candidates[-1] if candidates else None
+    company = re.sub(r"(?i)\bfy[-\s]*(?:19|20)\d{2}\b", " ", stem)
+    company = YEAR_PATTERN.sub("", company)
     company = re.sub(r"[^A-Za-z0-9 ]+", " ", company)
     words = [word for word in company.split() if word.lower() != "fy" and not HEX12_PATTERN.match(word.lower())]
     company = " ".join(words).strip(" _-")
@@ -54,13 +59,23 @@ class Pipeline:
         chunked_dir = version_dir / "chunked"
         vector_dir = version_dir / "vector_dbs"
         raw_dir.mkdir(parents=True, exist_ok=True)
+        pdf_files = self._pdf_files(raw_dir)
+        if not pdf_files:
+            raise ValueError(f"No PDF files found in {raw_dir}")
+        seen_hashes = {}
+        unique_pdf_files = []
+        for pdf_file in pdf_files:
+            digest = _file_sha256(pdf_file)
+            if digest in seen_hashes:
+                logger.warning("Skipping duplicate PDF %s (identical to %s)", pdf_file.name, seen_hashes[digest])
+                continue
+            seen_hashes[digest] = pdf_file.name
+            unique_pdf_files.append(pdf_file)
+        pdf_files = unique_pdf_files
         for directory in (parsed_dir, merged_dir, chunked_dir, vector_dir):
             if directory.exists():
                 shutil.rmtree(directory)
             directory.mkdir(parents=True, exist_ok=True)
-        pdf_files = self._pdf_files(raw_dir)
-        if not pdf_files:
-            raise ValueError(f"No PDF files found in {raw_dir}")
         report("parsing")
         logger.info("Parsing %d PDFs", len(pdf_files))
         parser = PDFParser(output_dir=parsed_dir)
@@ -83,6 +98,7 @@ class Pipeline:
         splitter = TextSplitter(
             chunk_size=self.settings.chunk_size_tokens,
             chunk_overlap=self.settings.chunk_overlap_tokens,
+            encoding_name=self.settings.tokenizer_encoding,
         )
         splitter.split_all_reports(merged_dir, chunked_dir)
         chunked_files = self._json_files(chunked_dir)
@@ -108,8 +124,22 @@ class Pipeline:
         report("embedding")
         logger.info("Embedding %d chunked reports", len(documents))
         written = VectorDBIngestor(self.settings).process_reports(chunked_dir, vector_dir, documents)
+        indexed_ids = {path.stem for path in written}
+        indexed_documents = [doc for doc in documents if doc["document_id"] in indexed_ids]
+        if not indexed_documents:
+            raise RuntimeError("No documents could be indexed (all reports produced no chunks)")
+        if len(indexed_documents) != len(documents):
+            skipped = [doc["filename"] for doc in documents if doc["document_id"] not in indexed_ids]
+            logger.warning("Skipped %d document(s) with no chunks: %s", len(skipped), skipped)
+        for document in indexed_documents:
+            document_id = document["document_id"]
+            with open(vector_dir / f"{document_id}.ids.json", "r", encoding="utf-8") as handle:
+                ids_manifest = json.load(handle)
+            index = faiss.read_index(str(vector_dir / f"{document_id}.faiss"))
+            if int(index.ntotal) != int(ids_manifest.get("chunk_count") or -1):
+                raise RuntimeError(f"Index/chunk count mismatch for document {document_id}")
         faiss_count = len(list(vector_dir.glob("*.faiss")))
         ids_count = len(list(vector_dir.glob("*.ids.json")))
-        if len(written) != len(documents) or faiss_count != len(documents) or ids_count != len(documents):
-            raise RuntimeError("Vector ingestion output does not match document count")
-        return documents
+        if faiss_count != len(indexed_documents) or ids_count != len(indexed_documents):
+            raise RuntimeError("Vector ingestion output does not match indexed document count")
+        return indexed_documents

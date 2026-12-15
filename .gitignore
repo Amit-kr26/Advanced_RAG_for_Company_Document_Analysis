@@ -14,16 +14,10 @@ dist/
 build/
 *.egg-info/
 data/
-uploaded_pdfs/
-parsed_reports/
-merged_reports/
-chunked_reports/
+parsed_pdfs/
 vector_dbs/
-temp/
-temp_async*.jsonl
 *.log
 *.faiss
-*.pkl
 .DS_Store
 .idea/
 .vscode/

@@ -34,11 +34,10 @@ class LLMClient:
             kwargs["dimensions"] = dimensions
         try:
             response = self.client.embeddings.create(**kwargs)
-        except BadRequestError:
-            if dimensions is None:
-                raise
-            kwargs.pop("dimensions", None)
-            response = self.client.embeddings.create(**kwargs)
+        except BadRequestError as exc:
+            if dimensions is not None:
+                raise RuntimeError(f"Embedding provider rejected dimensions={dimensions} for model {model}") from exc
+            raise
         if len(response.data) != len(texts):
             raise RuntimeError("Embedding response count does not match input count")
         ordered = sorted(response.data, key=lambda item: item.index)
@@ -119,17 +118,25 @@ class LLMClient:
             }
         return self.client.chat.completions.create(**kwargs)
 
-    def extract(self, system, user, response_model, tier="extract"):
-        model = self.settings.model_for_tier(tier)
+    def _plain_messages(self, system, user, response_model):
+        schema_text = json.dumps(response_model.model_json_schema())
+        return [
+            {"role": "system", "content": system + f"\nReturn only a JSON object matching this schema:\n{schema_text}"},
+            {"role": "user", "content": user},
+        ]
+
+    def extract(self, system, user, response_model):
+        model = self.settings.extract_model
         messages = [
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ]
+        plain_messages = self._plain_messages(system, user, response_model)
         completion = None
         last_content = None
         attempts = [
             (messages, True),
-            ("corrective", False),
+            (plain_messages, False),
         ]
         for attempt_index, (attempt_messages, use_schema) in enumerate(attempts):
             current_messages = messages if attempt_index == 0 else attempt_messages
@@ -137,14 +144,17 @@ class LLMClient:
                 completion = self._create_completion(current_messages, response_model, model, use_schema)
             except BadRequestError:
                 if attempt_index == 0:
-                    completion = self._create_completion(messages, response_model, model, False)
+                    completion = self._create_completion(plain_messages, response_model, model, False)
                 else:
                     raise
-            if not completion.choices:
-                raise ValueError("Model returned no choices")
-            content = completion.choices[0].message.content
+            content = None
+            if completion.choices:
+                content = completion.choices[0].message.content
             if not content:
-                raise ValueError("Model returned no structured parse")
+                if attempt_index == len(attempts) - 1:
+                    raise ValueError("Model returned no structured parse")
+                attempts[1] = (plain_messages, False)
+                continue
             last_content = content
             try:
                 parsed = response_model.model_validate_json(content)
@@ -153,7 +163,7 @@ class LLMClient:
                 if attempt_index == len(attempts) - 1:
                     raise
                 attempts[1] = (
-                    messages
+                    plain_messages
                     + [
                         {"role": "assistant", "content": content},
                         {"role": "user", "content": f"The previous output failed validation: {exc}. Return corrected JSON only."},

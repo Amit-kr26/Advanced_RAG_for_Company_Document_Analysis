@@ -8,8 +8,8 @@ Upload annual-report PDFs, build a searchable corpus, and ask questions that are
 2. **Merge** — parsed blocks become clean page text with markdown tables grouped with their headers and footnotes.
 3. **Chunk** — pages are split into token-bounded chunks. Markdown tables stay intact (oversized tables are row-split with headers repeated), and each chunk carries its section heading as context.
 4. **Embed** — chunks are embedded with the configured embedding model and stored in per-document FAISS indexes, each with an ID manifest that is validated (model, dimensions, chunk count, chunk IDs) before use.
-5. **Retrieve** — dense vector search and BM25 are fused with reciprocal rank fusion, de-duplicated, and gated by a minimum similarity.
-6. **Answer** — the model extracts a typed, evidence-carrying answer (verbatim quote, chunk ID, page, raw and normalized value, currency, scale, fiscal period). Deterministic verification checks the quote, page, scale arithmetic, currency, and period before the answer is accepted. Comparative questions extract one verified value per company and pick the winner in code.
+5. **Retrieve** — dense vector search and BM25 are fused with reciprocal rank fusion, de-duplicated, and gated by minimum similarity or a strong lexical (BM25) match.
+6. **Answer** — the model extracts a typed, evidence-carrying answer (verbatim quote, chunk ID, page, raw and normalized value, currency, scale, fiscal period). Deterministic verification checks that the quote supports the value in the cited chunk, plus page, scale arithmetic, currency, and period before the answer is accepted. Comparative questions extract one verified value per company (same metric and period) and pick the winner in code; incomplete comparisons are reported as `partial`.
 
 Corpora are versioned: each upload builds a new immutable version offline and publishes it atomically, so a failed build never disturbs the previously published corpus.
 
@@ -22,14 +22,13 @@ cp .env.example .env
 pip install -r requirements.txt
 ```
 
-The LLM layer is provider-generic and configured entirely through `.env`. Any OpenAI-compatible endpoint works (OpenAI, a Gemini OpenAI-compatible endpoint, a local server such as Ollama or vLLM) by setting `LLM_BASE_URL`. Models are never hardcoded in call paths: `LLM_CHAT_MODEL`, `LLM_MINI_MODEL`, and `LLM_EMBEDDING_MODEL` select them. Legacy names (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `ANSWERING_MODEL`, `EXTRACT_MODEL`, `MINI_MODEL`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, `OPENAI_TIMEOUT_S`) are accepted as fallbacks. Settings are loaded from `.env` in the project root automatically.
+The LLM layer is provider-generic and configured entirely through `.env`. Any OpenAI-compatible endpoint works (OpenAI, a Gemini OpenAI-compatible endpoint, a local server such as Ollama or vLLM) by setting `LLM_BASE_URL`. Models are never hardcoded in call paths: `LLM_CHAT_MODEL` and `LLM_EMBEDDING_MODEL` select them. Legacy names (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `ANSWERING_MODEL`, `EXTRACT_MODEL`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, `OPENAI_TIMEOUT_S`) are accepted as fallbacks. Settings are loaded from `.env` in the project root automatically.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `LLM_API_KEY` | required | API key for the configured endpoint |
 | `LLM_BASE_URL` | OpenAI default | API base URL of any OpenAI-compatible provider |
 | `LLM_CHAT_MODEL` | `gpt-4o-2024-08-06` | Model used for extraction |
-| `LLM_MINI_MODEL` | chat model | Model reserved for lightweight tasks |
 | `LLM_EMBEDDING_MODEL` | `text-embedding-3-large` | Embedding model (must match when querying an existing corpus) |
 | `LLM_EMBEDDING_DIMENSIONS` | provider native | Truncated embedding size, if supported |
 | `LLM_TIMEOUT_S` | `60` | Per-call timeout |
@@ -40,7 +39,9 @@ The LLM layer is provider-generic and configured entirely through `.env`. Any Op
 | `LOG_LEVEL` | `INFO` | Logging verbosity |
 | `MAX_FILES` / `MAX_FILE_SIZE_MB` / `MAX_TOTAL_MB` | `10` / `20` / `100` | Upload limits, enforced while streaming |
 | `MAX_QUESTION_CHARS` | `4000` | Question length limit |
-| `RATE_LIMIT_PER_MINUTE` | `60` | Per-client request budget |
+| `RATE_LIMIT_PER_MINUTE` | `60` | Per-client budget: questions get this rate, uploads one sixth of it, job polling five times it |
+| `TOKENIZER_ENCODING` | `o200k_base` | Tokenizer used to measure chunk sizes |
+| `TRUST_PROXY` | `false` | Honor `X-Forwarded-For` for rate limiting (only behind a trusted proxy) |
 | `API_KEY` | empty (disabled) | If set, callers must send it as the `X-API-Key` header |
 | `HOST` / `PORT` | `127.0.0.1` / `8000` | Bind address |
 
@@ -58,7 +59,7 @@ Open `http://127.0.0.1:8000/`, upload PDFs, wait for processing to finish, then 
 |---|---|
 | `GET /` | Web UI |
 | `GET /healthz` | Liveness: process up and config loaded (corpus count included when no API key is set) |
-| `GET /readyz` | Readiness: data directory can be created |
+| `GET /readyz` | Readiness: data directory can be created (corpus count included when no API key is set) |
 | `POST /api/v1/corpora` | Upload PDFs (`files`), returns `202 {corpus_id, job_id, version}` |
 | `POST /api/v1/corpora/{corpus_id}/versions` | Add PDFs as a new corpus version |
 | `GET /api/v1/corpora` | List corpora with document metadata |
@@ -69,17 +70,25 @@ Open `http://127.0.0.1:8000/`, upload PDFs, wait for processing to finish, then 
 | `POST /api/v1/ask` | Same, against the most recent corpus |
 | `POST /upload_pdfs/` / `POST /ask_question/` | HTML-fragment adapters for form clients |
 
-`schema` is one of `auto` (inferred from the question), `number`, `name`, `names`, `boolean`, `comparative`. Answers carry `status` (`answered`, `not_found`, `invalid_evidence`) and `citations` with document, page, chunk ID, quote, and score. Comparative answers include per-company values, currencies, periods, and exclusion reasons, with the winner selected deterministically.
+`schema` is one of `auto` (inferred from the question), `number`, `name`, `names`, `boolean`, `comparative`. Answers carry `status` (`answered`, `partial`, `not_found`, `invalid_evidence`), `citations` with document, page, chunk ID, quote, and score, plus `corpus_id`, `corpus_version`, and `request_id`. Comparative answers include per-company values, currencies, periods, and exclusion reasons, with the winner selected deterministically.
 
-Errors use a single JSON shape: `{"error": {"code", "message", "request_id"}}`.
+JSON endpoints use a single error shape: `{"error": {"code", "message", "request_id"}}`. The HTML-fragment adapters return HTML error fragments instead.
 
 Programmatic use:
 
 ```bash
-JOB=$(curl -s -F files=@report.pdf http://127.0.0.1:8000/api/v1/corpora)
+RESP=$(curl -s -F files=@report.pdf http://127.0.0.1:8000/api/v1/corpora)
+CORPUS_ID=$(echo "$RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["corpus_id"])')
+JOB_ID=$(echo "$RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["job_id"])')
+while :; do
+  STATUS=$(curl -s http://127.0.0.1:8000/api/v1/jobs/$JOB_ID | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')
+  [ "$STATUS" = "ready" ] && break
+  [ "$STATUS" = "failed" ] && exit 1
+  sleep 2
+done
 curl -s -H 'Content-Type: application/json' \
   -d '{"question": "What was total revenue in 2022?", "schema": "number"}' \
-  http://127.0.0.1:8000/api/v1/corpora/<corpus_id>/questions
+  http://127.0.0.1:8000/api/v1/corpora/$CORPUS_ID/questions
 ```
 
 ## Layout

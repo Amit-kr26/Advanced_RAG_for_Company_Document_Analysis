@@ -57,8 +57,21 @@ function apiHeaders(extra) {
   return headers;
 }
 
-async function apiJson(url, options) {
-  const response = await fetch(url, options);
+async function apiJson(url, options, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs || 120000);
+  let response;
+  try {
+    response = await fetch(url, Object.assign({}, options || {}, { signal: controller.signal }));
+  } catch (err) {
+    clearTimeout(timer);
+    if (err && err.name === "AbortError") {
+      throw new Error("Request timed out");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
   let data = null;
   try {
     data = await response.json();
@@ -129,8 +142,20 @@ async function loadCorpora(selectId) {
 }
 
 async function pollJob(jobId, corpusId) {
-  for (let attempt = 0; attempt < 900; attempt += 1) {
-    const job = await apiJson(`/api/v1/jobs/${encodeURIComponent(jobId)}`, { headers: apiHeaders() });
+  let consecutiveErrors = 0;
+  for (let attempt = 0; attempt < 1800; attempt += 1) {
+    let job;
+    try {
+      job = await apiJson(`/api/v1/jobs/${encodeURIComponent(jobId)}`, { headers: apiHeaders() }, 30000);
+      consecutiveErrors = 0;
+    } catch (err) {
+      consecutiveErrors += 1;
+      if (consecutiveErrors >= 5) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2000 * consecutiveErrors));
+      continue;
+    }
     const label = job.stage || job.status;
     setStatus(elements.jobStatus, `Processing (${label})...`, false);
     if (job.status === "ready") {
@@ -163,9 +188,12 @@ async function handleUpload() {
       method: "POST",
       headers: apiHeaders(),
       body: form,
-    });
+    }, 600000);
     setStatus(elements.jobStatus, "Upload accepted. Processing...", false);
     await pollJob(created.job_id, created.corpus_id);
+    selectedFiles = [];
+    elements.fileInput.value = "";
+    renderFileList();
   } catch (err) {
     setStatus(elements.jobStatus, err.message, true);
   } finally {
@@ -195,10 +223,14 @@ function formatAnswerValue(value, schema) {
     return String(value);
   }
   if (typeof value === "number") {
-    return new Intl.NumberFormat().format(value);
+    return new Intl.NumberFormat(undefined, { maximumFractionDigits: 20 }).format(value);
   }
-  if (typeof value === "string" && /^-?\d+$/.test(value)) {
-    return value.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  if (typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value)) {
+    const negative = value.startsWith("-");
+    const unsigned = negative ? value.slice(1) : value;
+    const parts = unsigned.split(".");
+    const grouped = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    return (negative ? "-" : "") + grouped + (parts.length > 1 ? "." + parts[1] : "");
   }
   return String(value);
 }
@@ -223,7 +255,7 @@ function renderComparative(container, comparative) {
     row.appendChild(el("td", valueText));
     row.appendChild(el("td", entry.currency || "-"));
     row.appendChild(el("td", entry.fiscal_period || "-"));
-    row.appendChild(el("td", entry.status + (entry.reason ? ` (${entry.reason})` : "")));
+    row.appendChild(el("td", (entry.status || "unknown") + (entry.reason ? ` (${entry.reason})` : "")));
     tbody.appendChild(row);
   }
   table.appendChild(tbody);
@@ -232,7 +264,7 @@ function renderComparative(container, comparative) {
 
 function renderAnswer(result) {
   elements.answer.textContent = "";
-  const badge = el("span", result.status, result.status === "answered" ? "status-badge" : "status-badge bad");
+  const badge = el("span", result.status || "unknown", result.status === "answered" ? "status-badge" : "status-badge bad");
   elements.answer.appendChild(badge);
   if (Array.isArray(result.final_answer)) {
     const list = el("ul", null, "chip-list");
@@ -256,7 +288,7 @@ function renderAnswer(result) {
     const list = el("ul", null, "citation-list");
     for (const citation of result.citations) {
       const item = document.createElement("li");
-      const label = `${citation.filename || citation.document_id} p.${citation.page}`;
+      const label = `${citation.filename || citation.document_id || "Unknown document"} p.${citation.page === null || citation.page === undefined ? "?" : citation.page}`;
       item.appendChild(el("div", label));
       if (citation.quote) {
         item.appendChild(el("blockquote", citation.quote));
@@ -320,7 +352,35 @@ function init() {
   elements.dropzone.addEventListener("drop", (event) => {
     event.preventDefault();
     elements.dropzone.classList.remove("dragging");
-    setSelectedFiles(event.dataTransfer ? event.dataTransfer.files : []);
+    const dropped = event.dataTransfer ? Array.from(event.dataTransfer.files || []) : [];
+    const pdfs = dropped.filter((file) => file.name.toLowerCase().endsWith(".pdf"));
+    if (pdfs.length !== dropped.length) {
+      setStatus(elements.jobStatus, "Only PDF files are accepted; non-PDF files were ignored.", true);
+    }
+    setSelectedFiles(pdfs);
+  });
+  elements.dropzone.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      elements.fileInput.click();
+    }
+  });
+  let savedKey = null;
+  try {
+    savedKey = sessionStorage.getItem("apiKey");
+  } catch (_err) {
+    savedKey = null;
+  }
+  if (savedKey) {
+    elements.apiKey.value = savedKey;
+  }
+  elements.apiKey.addEventListener("change", () => {
+    try {
+      sessionStorage.setItem("apiKey", elements.apiKey.value.trim());
+    } catch (_err) {
+      return;
+    }
+    loadCorpora(elements.corpusSelect.value || undefined).catch((err) => setStatus(elements.jobStatus, err.message, true));
   });
   elements.uploadBtn.addEventListener("click", handleUpload);
   elements.questionForm.addEventListener("submit", handleAsk);

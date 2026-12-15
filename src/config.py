@@ -1,47 +1,66 @@
+import math
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
 
-def _env_int(name, default, minimum=None, maximum=None):
-    raw = os.getenv(name)
-    if raw is None or raw == "":
+def _first_present(names):
+    for name in names:
+        raw = os.getenv(name)
+        if raw is not None and raw.strip() != "":
+            return raw.strip(), name
+    return None, names[0]
+
+
+def _env_int(names, default, minimum=None, maximum=None):
+    if isinstance(names, str):
+        names = (names,)
+    raw, used_name = _first_present(names)
+    if raw is None:
         value = default
     else:
         try:
             value = int(raw)
         except ValueError:
-            raise ValueError(f"{name} must be an integer, got {raw!r}") from None
+            raise ValueError(f"{used_name} must be an integer, got {raw!r}") from None
     if minimum is not None and value < minimum:
-        raise ValueError(f"{name} must be >= {minimum}, got {value}")
+        raise ValueError(f"{used_name} must be >= {minimum}, got {value}")
     if maximum is not None and value > maximum:
-        raise ValueError(f"{name} must be <= {maximum}, got {value}")
+        raise ValueError(f"{used_name} must be <= {maximum}, got {value}")
     return value
 
 
-def _env_float(name, default, minimum=None, maximum=None):
-    raw = os.getenv(name)
-    if raw is None or raw == "":
+def _env_float(names, default, minimum=None, maximum=None):
+    if isinstance(names, str):
+        names = (names,)
+    raw, used_name = _first_present(names)
+    if raw is None:
         value = default
     else:
         try:
             value = float(raw)
         except ValueError:
-            raise ValueError(f"{name} must be a number, got {raw!r}") from None
+            raise ValueError(f"{used_name} must be a number, got {raw!r}") from None
+    if not math.isfinite(value):
+        raise ValueError(f"{used_name} must be a finite number, got {raw!r}")
     if minimum is not None and value < minimum:
-        raise ValueError(f"{name} must be >= {minimum}, got {value}")
+        raise ValueError(f"{used_name} must be >= {minimum}, got {value}")
     if maximum is not None and value > maximum:
-        raise ValueError(f"{name} must be <= {maximum}, got {value}")
+        raise ValueError(f"{used_name} must be <= {maximum}, got {value}")
     return value
 
 
-def _env_str(name, default):
-    raw = os.getenv(name)
-    if raw is None or raw.strip() == "":
+def _env_str(names, default):
+    if isinstance(names, str):
+        names = (names,)
+    raw, _used = _first_present(names)
+    if raw is None:
         return default
-    return raw.strip()
+    return raw
 
 
 @dataclass(frozen=True)
@@ -50,7 +69,6 @@ class Settings:
     openai_api_key: str
     llm_base_url: str
     extract_model: str
-    mini_model: str
     embedding_model: str
     embedding_dimensions: int | None
     openai_timeout_s: float
@@ -69,10 +87,14 @@ class Settings:
     host: str
     port: int
     log_level: str
+    tokenizer_encoding: str
+    trust_proxy: bool
 
     def __post_init__(self):
         if self.chunk_overlap_tokens >= self.chunk_size_tokens:
             raise ValueError("CHUNK_OVERLAP_TOKENS must be smaller than CHUNK_SIZE_TOKENS")
+        if self.max_total_mb < self.max_file_size_mb:
+            raise ValueError("MAX_TOTAL_MB must be >= MAX_FILE_SIZE_MB")
 
     @property
     def data_dir(self):
@@ -86,18 +108,10 @@ class Settings:
     def max_total_bytes(self):
         return self.max_total_mb * 1024 * 1024
 
-    def model_for_tier(self, tier):
-        if tier == "extract":
-            return self.extract_model
-        if tier == "mini":
-            return self.mini_model
-        raise ValueError(f"Unknown model tier {tier!r}")
-
     def public_snapshot(self):
         return {
             "llm_base_url": self.llm_base_url,
             "extract_model": self.extract_model,
-            "mini_model": self.mini_model,
             "embedding_model": self.embedding_model,
             "embedding_dimensions": self.embedding_dimensions,
             "chunk_size_tokens": self.chunk_size_tokens,
@@ -108,28 +122,29 @@ class Settings:
     @classmethod
     def from_env(cls, base_dir):
         load_dotenv(Path(base_dir) / ".env")
-        api_key = (os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY") or "").strip()
+        api_key, _used_key = _first_present(("LLM_API_KEY", "OPENAI_API_KEY"))
         if not api_key:
             raise RuntimeError("LLM_API_KEY (or OPENAI_API_KEY) is not set")
-        dimensions_raw = (os.getenv("LLM_EMBEDDING_DIMENSIONS") or os.getenv("EMBEDDING_DIMENSIONS") or "").strip()
-        dimensions = None
-        if dimensions_raw:
-            try:
-                dimensions = int(dimensions_raw)
-            except ValueError:
-                raise ValueError(f"EMBEDDING_DIMENSIONS must be an integer, got {dimensions_raw!r}") from None
-            if dimensions < 1:
-                raise ValueError("EMBEDDING_DIMENSIONS must be >= 1")
-        chat_model = _env_str("LLM_CHAT_MODEL", _env_str("EXTRACT_MODEL", _env_str("ANSWERING_MODEL", "gpt-4o-2024-08-06")))
+        dimensions = _env_int(("LLM_EMBEDDING_DIMENSIONS", "EMBEDDING_DIMENSIONS"), 0, minimum=0) or None
+        base_url = _env_str(("LLM_BASE_URL", "OPENAI_BASE_URL"), "")
+        if base_url:
+            parsed = urlparse(base_url)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                raise ValueError(f"LLM_BASE_URL must be an http(s) URL, got {base_url!r}")
+        host = _env_str("HOST", "127.0.0.1")
+        if not re.fullmatch(r"[A-Za-z0-9.\-:]+", host):
+            raise ValueError(f"HOST must be a hostname or IP address, got {host!r}")
+        log_level = _env_str("LOG_LEVEL", "INFO").upper()
+        if log_level not in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
+            raise ValueError(f"LOG_LEVEL must be DEBUG, INFO, WARNING, ERROR or CRITICAL, got {log_level!r}")
         return cls(
             base_dir=Path(base_dir),
             openai_api_key=api_key,
-            llm_base_url=_env_str("LLM_BASE_URL", _env_str("OPENAI_BASE_URL", "")),
-            extract_model=chat_model,
-            mini_model=_env_str("LLM_MINI_MODEL", _env_str("MINI_MODEL", chat_model)),
-            embedding_model=_env_str("LLM_EMBEDDING_MODEL", _env_str("EMBEDDING_MODEL", "text-embedding-3-large")),
+            llm_base_url=base_url,
+            extract_model=_env_str(("LLM_CHAT_MODEL", "EXTRACT_MODEL", "ANSWERING_MODEL"), "gpt-4o-2024-08-06"),
+            embedding_model=_env_str(("LLM_EMBEDDING_MODEL", "EMBEDDING_MODEL"), "text-embedding-3-large"),
             embedding_dimensions=dimensions,
-            openai_timeout_s=_env_float("LLM_TIMEOUT_S", _env_float("OPENAI_TIMEOUT_S", 60.0), minimum=1.0),
+            openai_timeout_s=_env_float(("LLM_TIMEOUT_S", "OPENAI_TIMEOUT_S"), 60.0, minimum=1.0, maximum=600.0),
             min_similarity=_env_float("MIN_SIMILARITY", 0.10, minimum=-1.0, maximum=1.0),
             max_context_chars=_env_int("MAX_CONTEXT_CHARS", 24000, minimum=1000),
             chunk_size_tokens=_env_int("CHUNK_SIZE_TOKENS", 300, minimum=32),
@@ -140,9 +155,11 @@ class Settings:
             max_file_size_mb=_env_int("MAX_FILE_SIZE_MB", 20, minimum=1),
             max_total_mb=_env_int("MAX_TOTAL_MB", 100, minimum=1),
             max_question_chars=_env_int("MAX_QUESTION_CHARS", 4000, minimum=1),
-            api_key=os.getenv("API_KEY", "").strip(),
+            api_key=_env_str("API_KEY", ""),
             rate_limit_per_minute=_env_int("RATE_LIMIT_PER_MINUTE", 60, minimum=1),
-            host=_env_str("HOST", "127.0.0.1"),
+            host=host,
             port=_env_int("PORT", 8000, minimum=1, maximum=65535),
-            log_level=_env_str("LOG_LEVEL", "INFO").upper(),
+            log_level=log_level,
+            tokenizer_encoding=_env_str("TOKENIZER_ENCODING", "o200k_base"),
+            trust_proxy=_env_str("TRUST_PROXY", "").lower() in ("1", "true", "yes"),
         )

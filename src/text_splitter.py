@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 from pathlib import Path
 
 import tiktoken
@@ -54,6 +55,8 @@ class TextSplitter:
             header = lines[:2]
             rows = lines[2:]
         max_tokens = self.chunk_size
+        header_text = "\n".join(header)
+        header_tokens = self.count_tokens(header_text) if header_text else 0
         chunks = []
         current = list(header)
         for row in rows:
@@ -61,15 +64,23 @@ class TextSplitter:
                 if current != header:
                     chunks.append("\n".join(current))
                     current = list(header)
-                header_text = "\n".join(header)
                 for piece in self.splitter.split_text(row):
-                    chunks.append(f"{header_text}\n{piece}" if header_text else piece)
+                    if header_text and header_tokens + self.count_tokens(piece) <= max_tokens:
+                        chunks.append(f"{header_text}\n{piece}")
+                    else:
+                        chunks.append(piece)
                 continue
             candidate = current + [row]
             token_count = self.count_tokens("\n".join(candidate))
-            if current != header and token_count > max_tokens:
+            if token_count > max_tokens and current != header:
                 chunks.append("\n".join(current))
                 current = list(header) + [row]
+                if self.count_tokens("\n".join(current)) > max_tokens:
+                    chunks.append(row)
+                    current = list(header)
+            elif token_count > max_tokens:
+                chunks.append(row)
+                current = list(header)
             else:
                 current = candidate
         if current != header or not chunks:
@@ -95,7 +106,7 @@ class TextSplitter:
         prefix = ""
         for line in lines:
             stripped = line.strip()
-            if stripped.startswith("#"):
+            if re.match(r"^#{1,6}\s", stripped):
                 if current:
                     subsegments.append((prefix, current))
                 prefix = stripped.lstrip("#").strip()
@@ -160,6 +171,8 @@ class TextSplitter:
             page_chunks, heading_prefix = self._split_page(page, heading_prefix, table_state)
             for chunk in page_chunks:
                 chunk["id"] = f"{document_id}-c{len(chunks):06d}"
+                if chunk.get("type") == "table" and chunk.get("table_id"):
+                    chunk["table_id"] = f"{document_id}-{chunk['table_id']}"
                 chunks.append(chunk)
         content["chunks"] = chunks
         return file_content
@@ -181,7 +194,7 @@ class TextSplitter:
             updated = self._split_report(report_data, document_id)
             chunk_count = len(updated["content"]["chunks"])
             if chunk_count == 0:
-                raise ValueError(f"Report {report_path.name} produced no chunks")
+                logger.warning("Report %s produced no chunks; it will be skipped at ingestion", report_path.name)
             tmp_path = output_dir / f".{report_path.name}.tmp"
             final_path = output_dir / report_path.name
             with open(tmp_path, "w", encoding="utf-8") as handle:

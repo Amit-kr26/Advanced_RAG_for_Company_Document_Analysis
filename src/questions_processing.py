@@ -3,7 +3,7 @@ import re
 from src.llm import LLMClient
 from src.prompts import build_messages
 from src.schemas import BooleanExtraction, NameExtraction, NamesExtraction, NumberExtraction
-from src.verification import parse_decimal, question_slots, verify_extraction
+from src.verification import _period_years, normalize_currency, parse_decimal, question_slots, verify_extraction
 
 SCHEMA_BY_KIND = {
     "number": NumberExtraction,
@@ -15,6 +15,7 @@ VALID_SCHEMAS = set(SCHEMA_BY_KIND) | {"comparative", "auto"}
 
 MIN_DIRECTION_WORDS = ("lowest", "smallest", "least", "minimum", "fewest", "lower", "less", "smaller")
 MAX_DIRECTION_WORDS = ("highest", "largest", "maximum", "greatest", "more", "higher", "bigger", "most")
+SUPERLATIVE_WORDS = ("lowest", "smallest", "least", "minimum", "fewest", "highest", "largest", "maximum", "greatest", "most")
 BOOLEAN_STARTERS = ("did", "does", "is", "are", "was", "were", "has", "have", "had", "can", "could", "will", "would")
 
 
@@ -33,17 +34,25 @@ def infer_schema(question):
     lowered = text.lower()
     quoted = quoted_strings(text)
     has_direction = _has_word(lowered, MIN_DIRECTION_WORDS + MAX_DIRECTION_WORDS)
-    has_comparison_marker = _has_word(lowered, ("than", "between", "among", "versus", "compared"))
+    has_superlative = _has_word(lowered, SUPERLATIVE_WORDS)
+    has_comparison_marker = _has_word(lowered, ("than", "between", "among", "versus", "compared", "compare", "comparison"))
+    wants_list = bool(re.match(r"(can you\s+|please\s+)?list\b", lowered)) or bool(re.search(r"\blist\s+(the|all|those)\b", lowered)) or "names of" in lowered
+    if wants_list:
+        return "names"
+    if has_superlative:
+        return "comparative"
+    if has_direction and has_comparison_marker:
+        return "comparative"
     if len(quoted) >= 2 and has_direction:
+        return "comparative"
+    if _has_word(lowered, ("compare", "comparison")):
         return "comparative"
     first_word = re.split(r"\s+", lowered)[0].strip("?.,") if lowered else ""
     if first_word in BOOLEAN_STARTERS:
         return "boolean"
-    if len(quoted) >= 2 or (has_direction and has_comparison_marker) or " compared " in f" {lowered} ":
-        return "comparative"
-    if _has_word(lowered, ("list",)) or "names of" in lowered or lowered.startswith("who are"):
+    if lowered.startswith("who are"):
         return "names"
-    if lowered.startswith("who ") or "name of" in lowered:
+    if lowered.startswith(("who ", "where ", "when ", "which ")) or "name of" in lowered:
         return "name"
     return "number"
 
@@ -69,32 +78,43 @@ class QuestionsProcessor:
         blocks = []
         used = []
         budget = self.settings.max_context_chars
+        separator = "\n\n---\n\n"
+        total = 0
         for chunk in chunks:
+            prefix = " ".join(str(chunk.get("context_prefix") or "").split())
+            prefix = sanitize_chunk_text(prefix)
             header = (
                 f"[document_id={chunk.get('document_id')} chunk_id={chunk.get('chunk_id')} "
-                f"page={chunk.get('page')} company={chunk.get('company') or 'unknown'}]"
+                f"page={chunk.get('page')} company={chunk.get('company') or 'unknown'} "
+                f"year={chunk.get('year') or 'unknown'} context={prefix or 'none'}]"
             )
             body = sanitize_chunk_text(chunk.get("text", ""))
-            block = f"{header}\n<<<UNTRUSTED_DOCUMENT>>>\n{body}\n<<<END_UNTRUSTED>>>"
-            if len(block) > budget:
+            overhead = len(header) + len("\n<<<UNTRUSTED_DOCUMENT>>>\n") + len("\n<<<END_UNTRUSTED>>>")
+            available = budget - total - (len(separator) if blocks else 0)
+            if available <= overhead:
                 if used:
                     continue
-                block = block[:budget]
-            if sum(len(item) for item in blocks) + len(block) > budget and blocks:
-                continue
+                available = max(available, overhead + 1)
+            if len(body) > available - overhead:
+                if used:
+                    continue
+                body = body[:max(0, available - overhead)]
+            block = f"{header}\n<<<UNTRUSTED_DOCUMENT>>>\n{body}\n<<<END_UNTRUSTED>>>"
             blocks.append(block)
             used.append(chunk)
-        separator = "\n\n---\n\n"
+            total += len(block) + (len(separator) if len(blocks) > 1 else 0)
         return separator.join(blocks), used
 
     def _gate_passes(self, chunks):
         if not chunks:
             return False
-        for chunk in chunks:
+        for chunk in chunks[:3]:
             distance = chunk.get("distance")
             if distance is not None and distance >= self.settings.min_similarity:
                 return True
-        return any((chunk.get("bm25_score") or 0) >= 8.0 for chunk in chunks)
+            if (chunk.get("bm25_score") or 0) >= 8.0:
+                return True
+        return False
 
     def _citation_for(self, chunk, quote):
         return {
@@ -181,31 +201,55 @@ class QuestionsProcessor:
 
     def _company_documents(self, question):
         documents = self.retriever.documents
-        quoted = quoted_strings(question)
-        matched_companies = []
-        seen = set()
-        targets = quoted
+        normalized_question = _normalize_label(question)
+        targets = list(quoted_strings(question))
+        for doc in documents:
+            label = doc.get("company")
+            normalized_label = _normalize_label(label)
+            if not label or len(normalized_label) < 3:
+                continue
+            if normalized_label in targets:
+                continue
+            if f" {normalized_label} " in f" {normalized_question} " and label not in targets:
+                targets.append(label)
         if not targets:
-            lowered = _normalize_label(question)
-            targets = [doc.get("company") for doc in documents if doc.get("company") and _normalize_label(doc["company"]) in lowered]
+            return [(doc.get("company") or doc.get("filename") or doc["document_id"], doc) for doc in documents]
+        assigned = {}
+        unmatched_targets = []
+        remaining_docs = list(documents)
         for target in targets:
             normalized_target = _normalize_label(target)
+            exact = [doc for doc in remaining_docs if _normalize_label(doc.get("company")) == normalized_target and normalized_target]
+            if exact:
+                assigned[target] = exact
+                remaining_docs = [doc for doc in remaining_docs if doc not in exact]
+            else:
+                unmatched_targets.append(target)
+        for target in unmatched_targets:
+            normalized_target = _normalize_label(target)
+            target_tokens = normalized_target.split()
             matches = []
-            for doc in documents:
+            for doc in remaining_docs:
                 company_label = _normalize_label(doc.get("company"))
                 if not company_label or not normalized_target:
                     continue
-                if company_label == normalized_target or company_label in normalized_target or normalized_target in company_label:
+                label_tokens = company_label.split()
+                phrase_in_label = normalized_target in company_label
+                label_in_phrase = company_label in normalized_target
+                token_subset = set(target_tokens) <= set(label_tokens) or set(label_tokens) <= set(target_tokens)
+                if phrase_in_label or label_in_phrase or (token_subset and len(target_tokens) >= 1 and len(label_tokens) >= 1):
                     matches.append(doc)
-            for doc in matches:
-                if doc["document_id"] not in seen:
-                    seen.add(doc["document_id"])
-                    matched_companies.append((target, doc))
-            if not matches:
-                matched_companies.append((target, None))
-        if len(matched_companies) < 2:
-            return [(doc.get("company") or doc.get("filename") or doc["document_id"], doc) for doc in documents]
-        return matched_companies
+            assigned[target] = matches
+            remaining_docs = [doc for doc in remaining_docs if doc not in matches]
+        result = []
+        for target in targets:
+            matches = assigned.get(target, [])
+            if matches:
+                for doc in matches:
+                    result.append((target, doc))
+            else:
+                result.append((target, None))
+        return result
 
     def _company_groups(self, question):
         grouped = {}
@@ -232,18 +276,6 @@ class QuestionsProcessor:
         companies = self._company_groups(question)
         total_usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
         entries = []
-        if direction is None:
-            comparison = {"direction": None, "companies": entries, "winner": None, "comparison_complete": False, "ambiguous_direction": True}
-            return {
-                "status": "invalid_evidence",
-                "schema": "comparative",
-                "final_answer": "N/A",
-                "reasoning_summary": "The question does not state whether the lowest or highest value should win.",
-                "citations": [],
-                "verification": {"passed": False, "issues": ["ambiguous_direction"]},
-                "usage": total_usage,
-                "comparative": comparison,
-            }
         for label, documents in companies:
             entry = {
                 "company": label,
@@ -308,13 +340,50 @@ class QuestionsProcessor:
         eligible = [entry for entry in entries if entry["status"] == "answered"]
         if slots["currencies"]:
             for entry in eligible:
-                if not entry["currency"]:
+                entry_currency = normalize_currency(entry["currency"])
+                if not entry_currency:
                     entry["status"] = "excluded"
                     entry["reason"] = "currency_unknown"
-                elif entry["currency"].upper() not in slots["currencies"]:
+                elif entry_currency not in slots["currencies"]:
                     entry["status"] = "excluded"
                     entry["reason"] = "currency_mismatch"
             eligible = [entry for entry in eligible if entry["status"] == "answered"]
+        if eligible:
+            def consistency_key(entry):
+                years = _period_years(entry["fiscal_period"]) if entry["fiscal_period"] else set()
+                period_key = ",".join(sorted(years)) if years else _normalize_label(entry["fiscal_period"])
+                return (_normalize_label(entry["metric"]), period_key)
+
+            key_groups = {}
+            for entry in eligible:
+                key_groups.setdefault(consistency_key(entry), []).append(entry)
+            if len(key_groups) > 1:
+                largest_size = max(len(group) for group in key_groups.values())
+                largest_groups = [group for group in key_groups.values() if len(group) == largest_size]
+                if len(largest_groups) > 1:
+                    comparison_late = {
+                        "direction": direction,
+                        "companies": entries,
+                        "winner": None,
+                        "comparison_complete": False,
+                        "ambiguous_metric_or_period": True,
+                    }
+                    return {
+                        "status": "invalid_evidence",
+                        "schema": "comparative",
+                        "final_answer": "N/A",
+                        "reasoning_summary": "Verified values use different metrics or fiscal periods and cannot be compared.",
+                        "citations": [citation for entry in eligible for citation in entry["citations"]],
+                        "verification": {"passed": False, "issues": ["metric_or_period_mismatch_across_companies"]},
+                        "usage": total_usage,
+                        "comparative": comparison_late,
+                    }
+                keep = largest_groups[0]
+                for entry in eligible:
+                    if entry not in keep:
+                        entry["status"] = "excluded"
+                        entry["reason"] = "metric_or_period_mismatch"
+                eligible = keep
         comparison = {
             "direction": direction,
             "companies": entries,
@@ -332,7 +401,19 @@ class QuestionsProcessor:
                 "usage": total_usage,
                 "comparative": comparison,
             }
-        currencies = {(entry["currency"] or "").upper() for entry in eligible}
+        if direction is None:
+            comparison["ambiguous_direction"] = True
+            return {
+                "status": "invalid_evidence",
+                "schema": "comparative",
+                "final_answer": "N/A",
+                "reasoning_summary": "The question does not state whether the lowest or highest value should win.",
+                "citations": [citation for entry in eligible for citation in entry["citations"]],
+                "verification": {"passed": False, "issues": ["ambiguous_direction"]},
+                "usage": total_usage,
+                "comparative": comparison,
+            }
+        currencies = {normalize_currency(entry["currency"]) for entry in eligible}
         if len(currencies) > 1 and not slots["currencies"]:
             comparison["ambiguous_currency"] = True
             return {
@@ -364,13 +445,14 @@ class QuestionsProcessor:
         comparison["winner"] = winner["company"]
         comparison["comparison_complete"] = len(eligible) == len(entries)
         summary_parts = [f"{entry['company']}: {entry['value']} {entry['currency'] or ''}".strip() for entry in entries]
+        complete = comparison["comparison_complete"]
         return {
-            "status": "answered",
+            "status": "answered" if complete else "partial",
             "schema": "comparative",
             "final_answer": winner["company"],
             "reasoning_summary": "Values by company: " + "; ".join(summary_parts) + f". Winner ({direction}): {winner['company']}.",
             "citations": [citation for entry in eligible for citation in entry["citations"]],
-            "verification": {"passed": True, "issues": []},
+            "verification": {"passed": complete, "issues": [] if complete else ["incomplete_comparison"]},
             "usage": total_usage,
             "comparative": comparison,
         }

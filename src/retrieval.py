@@ -73,13 +73,16 @@ class VectorRetriever:
             )
             self.chunks.extend(chunks)
         tokenized = []
-        for chunk in self.chunks:
+        for position, chunk in enumerate(self.chunks):
+            document = self._document_for(position)
             prefix = " ".join(
                 part
                 for part in (chunk.get("context_prefix") or "",)
                 if part
             )
-            tokenized.append(tokenize(f"{prefix} {chunk.get('text', '')}"))
+            company = str(document.get("company") or "")
+            year = str(document.get("year") or "")
+            tokenized.append(tokenize(f"{company} {year} {prefix} {chunk.get('text', '')}"))
         self.bm25 = BM25Okapi(tokenized) if tokenized else None
         logger.info("Loaded %d documents and %d chunks", len(self.documents), len(self.chunks))
 
@@ -117,6 +120,8 @@ class VectorRetriever:
         results = []
         for position in order:
             global_index = int(position)
+            if float(scores[global_index]) <= 0:
+                break
             if allowed is not None and global_index not in allowed:
                 continue
             results.append((float(scores[global_index]), global_index))
@@ -157,7 +162,7 @@ class VectorRetriever:
                 if not tokens or not seen:
                     continue
                 jaccard = len(tokens & seen) / len(tokens | seen)
-                if jaccard > 0.85:
+                if jaccard > 0.95:
                     duplicate = True
                     break
             if duplicate:

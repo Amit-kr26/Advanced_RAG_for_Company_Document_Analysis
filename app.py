@@ -10,6 +10,8 @@ import threading
 import time
 import uuid
 from collections import deque
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, Header, Request, UploadFile
@@ -37,7 +39,13 @@ logger = logging.getLogger(__name__)
 store = CorpusStore(settings.data_dir)
 llm_client = LLMClient(settings)
 
-app = FastAPI(title="PDF Question Answering API", description="Upload PDFs and ask questions about their content.", version="2.0.0")
+@asynccontextmanager
+async def lifespan(_app):
+    await run_in_threadpool(_recover_interrupted_jobs)
+    yield
+
+
+app = FastAPI(title="PDF Question Answering API", description="Upload PDFs and ask questions about their content.", version="2.0.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
@@ -87,6 +95,7 @@ class RateLimiter:
 ask_limiter = RateLimiter(settings.rate_limit_per_minute)
 upload_limiter = RateLimiter(max(1, settings.rate_limit_per_minute // 6))
 poll_limiter = RateLimiter(settings.rate_limit_per_minute * 5)
+auth_limiter = RateLimiter(settings.rate_limit_per_minute)
 
 
 def problem(request, status_code, code, message):
@@ -126,15 +135,8 @@ def check_browser_origin(request):
         raise AppError(403, "forbidden_origin", "Cross-site requests are not allowed")
 
 
-@app.middleware("http")
-async def request_middleware(request, call_next):
-    request.state.request_id = uuid.uuid4().hex
-    if request.method == "POST" and (request.url.path.startswith("/api/v1/corpora") or request.url.path == "/upload_pdfs/"):
-        content_length = request.headers.get("content-length", "")
-        if content_length.isdigit() and int(content_length) > settings.max_total_bytes + 16 * 1024 * 1024:
-            return problem(request, 413, "upload_too_large", "Total upload too large")
-    response = await call_next(request)
-    response.headers["X-Request-Id"] = request.state.request_id
+def _security_headers(response, request_id):
+    response.headers["X-Request-Id"] = request_id
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'"
@@ -143,12 +145,34 @@ async def request_middleware(request, call_next):
     return response
 
 
-def require_api_key(x_api_key: str | None = Header(default=None)):
+@app.middleware("http")
+async def request_middleware(request, call_next):
+    request.state.request_id = uuid.uuid4().hex
+    upload_paths = request.url.path.startswith("/api/v1/corpora") or request.url.path == "/upload_pdfs/"
+    ask_paths = request.url.path in ("/api/v1/ask", "/ask_question/") or (request.url.path.startswith("/api/v1/corpora/") and request.url.path.endswith("/questions"))
+    if request.method == "POST" and (upload_paths or ask_paths):
+        if "chunked" in request.headers.get("transfer-encoding", "").lower():
+            return _security_headers(problem(request, 411, "length_required", "Chunked request bodies are not accepted; send a Content-Length"), request.state.request_id)
+        content_length = request.headers.get("content-length", "")
+        limit = settings.max_total_bytes + 16 * 1024 * 1024 if upload_paths else settings.max_question_chars * 16 + 65536
+        if content_length.isdigit():
+            if len(content_length) > 18 or int(content_length) > limit:
+                return _security_headers(problem(request, 413, "body_too_large", "Request body too large"), request.state.request_id)
+    response = await call_next(request)
+    return _security_headers(response, request.state.request_id)
+
+
+def require_api_key(request: Request, x_api_key: str | None = Header(default=None)):
+    auth_limiter.check(client_key(request))
     if settings.api_key and not hmac.compare_digest(x_api_key or "", settings.api_key):
         raise AppError(401, "unauthorized", "Missing or invalid API key")
 
 
 def client_key(request):
+    if settings.trust_proxy:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
 
 
@@ -175,12 +199,20 @@ def _update_job(job_id, **changes):
             return snapshot
         version_dir = store.version_dir(record["corpus_id"], record["version"])
         version_dir.mkdir(parents=True, exist_ok=True)
-        tmp_path = version_dir / ".job.json.tmp"
+        tmp_path = version_dir / f".job-{uuid.uuid4().hex}.tmp"
         tmp_path.write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
         os.replace(tmp_path, version_dir / "job.json")
     except (OSError, ValueError):
         pass
     return snapshot
+
+
+def _read_json_file(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _find_job(job_id):
@@ -193,29 +225,24 @@ def _find_job(job_id):
         if not corpus_dir.is_dir():
             continue
         for version_dir in corpus_dir.iterdir():
-            job_path = version_dir / "job.json"
-            if job_path.exists():
-                try:
-                    data = json.loads(job_path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
-                    continue
-                if data.get("job_id") == job_id:
-                    return data
-            manifest_path = version_dir / "manifest.json"
-            if manifest_path.exists():
-                try:
-                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
-                    continue
-                if manifest.get("job_id") == job_id:
-                    return {
-                        "job_id": job_id,
-                        "corpus_id": manifest.get("corpus_id"),
-                        "version": manifest.get("version"),
-                        "status": manifest.get("status"),
-                        "stage": manifest.get("stage"),
-                        "error": manifest.get("error"),
-                    }
+            if not version_dir.is_dir():
+                continue
+            job_data = _read_json_file(version_dir / "job.json")
+            manifest = _read_json_file(version_dir / "manifest.json")
+            job_matches = job_data is not None and job_data.get("job_id") == job_id
+            manifest_matches = manifest is not None and manifest.get("job_id") == job_id
+            if not job_matches and not manifest_matches:
+                continue
+            merged = dict(job_data or {})
+            if manifest_matches:
+                if manifest.get("status") in ("ready", "failed"):
+                    merged["status"] = manifest.get("status")
+                    merged["stage"] = manifest.get("stage")
+                    merged["error"] = manifest.get("error")
+                merged.setdefault("corpus_id", manifest.get("corpus_id"))
+                merged.setdefault("version", manifest.get("version"))
+                merged.setdefault("job_id", job_id)
+            return merged if merged.get("job_id") == job_id else None
     return None
 
 
@@ -249,7 +276,7 @@ async def _run_build_job(job_id, corpus_id, version):
             raise
         except Exception as exc:
             logger.exception("Build job %s failed", job_id)
-            message = f"{type(exc).__name__}: {exc}"[:300]
+            message = _sanitize_error(f"{type(exc).__name__}: {exc}")
             if store.corpus_dir(corpus_id).exists():
                 try:
                     manifest = store.load_manifest(corpus_id, version)
@@ -274,6 +301,7 @@ async def stream_uploads(files, raw_dir, existing_hashes=None):
     raw_dir.mkdir(parents=True, exist_ok=True)
     seen_hashes = set(existing_hashes or set())
     written = []
+    skipped_duplicates = 0
     total = 0
     try:
         for upload in files:
@@ -311,6 +339,7 @@ async def stream_uploads(files, raw_dir, existing_hashes=None):
             file_hash = digest.hexdigest()
             if file_hash in seen_hashes:
                 tmp_path.unlink(missing_ok=True)
+                skipped_duplicates += 1
                 logger.info("Skipped duplicate upload %s", filename)
                 continue
             seen_hashes.add(file_hash)
@@ -320,7 +349,7 @@ async def stream_uploads(files, raw_dir, existing_hashes=None):
             written.append(final_path)
         if not written:
             raise AppError(400, "no_files", "No new files were stored (all duplicates)")
-        return written, seen_hashes
+        return written, seen_hashes, skipped_duplicates
     except BaseException:
         for path in written:
             path.unlink(missing_ok=True)
@@ -343,8 +372,15 @@ def _copy_previous_raw(corpus_id, from_version, to_raw_dir):
     return hashes
 
 
+def _sanitize_error(message):
+    cleaned = str(message)
+    for prefix in (str(settings.data_dir), str(BASE_DIR)):
+        cleaned = cleaned.replace(prefix, "")
+    return cleaned[:300]
+
+
 def _fail_version(job_id, corpus_id, version, exc):
-    message = f"{type(exc).__name__}: {exc}"[:300]
+    message = _sanitize_error(f"{type(exc).__name__}: {exc}")
     if store.corpus_dir(corpus_id).exists():
         try:
             manifest = store.load_manifest(corpus_id, version)
@@ -385,11 +421,11 @@ async def create_corpus(files):
         store.write_manifest(corpus_id, version, manifest)
     _register_job(job_id, corpus_id, version)
     try:
-        written, _hashes = await stream_uploads(files, version_dir / "raw")
+        written, _hashes, skipped = await stream_uploads(files, version_dir / "raw")
     except BaseException as exc:
         _fail_version(job_id, corpus_id, version, exc)
         raise
-    _update_job(job_id, files=len(written))
+    _update_job(job_id, files=len(written), duplicates_skipped=skipped)
     _schedule_build(job_id, corpus_id, version)
     return corpus_id, job_id, version
 
@@ -400,8 +436,8 @@ async def add_corpus_version(corpus_id, files):
     except ValueError:
         raise AppError(400, "invalid_corpus", "Invalid corpus id") from None
     async with _version_lock:
-        current = store.current_version(corpus_id)
-        if current is None:
+        base_version = store.latest_version(corpus_id)
+        if base_version is None:
             raise AppError(404, "corpus_not_found", "Corpus not found")
         version = store.next_version(corpus_id)
         job_id = uuid.uuid4().hex
@@ -409,15 +445,15 @@ async def add_corpus_version(corpus_id, files):
         (version_dir / "raw").mkdir(parents=True, exist_ok=True)
         manifest = CorpusStore.new_manifest(corpus_id, version, job_id, settings.public_snapshot())
         store.write_manifest(corpus_id, version, manifest)
-    _register_job(job_id, corpus_id, version)
-    try:
-        existing = await run_in_threadpool(_copy_previous_raw, corpus_id, current, version_dir / "raw")
-        written, _hashes = await stream_uploads(files, version_dir / "raw", existing)
-    except BaseException as exc:
-        _fail_version(job_id, corpus_id, version, exc)
-        raise
-    _update_job(job_id, files=len(written))
-    _schedule_build(job_id, corpus_id, version)
+        _register_job(job_id, corpus_id, version)
+        try:
+            existing = await run_in_threadpool(_copy_previous_raw, corpus_id, base_version, version_dir / "raw")
+            written, _hashes, skipped = await stream_uploads(files, version_dir / "raw", existing)
+        except BaseException as exc:
+            _fail_version(job_id, corpus_id, version, exc)
+            raise
+        _update_job(job_id, files=len(written), duplicates_skipped=skipped)
+        _schedule_build(job_id, corpus_id, version)
     return corpus_id, job_id, version
 
 
@@ -426,11 +462,11 @@ async def get_processor(corpus_id):
         validate_corpus_id(corpus_id)
     except ValueError:
         raise AppError(400, "invalid_corpus", "Invalid corpus id") from None
-    version = store.current_version(corpus_id)
-    if version is None:
-        raise AppError(404, "corpus_not_found", "Corpus not found or not ready")
-    key = (corpus_id, version)
     async with _processor_load_lock:
+        version = store.current_version(corpus_id)
+        if version is None:
+            raise AppError(404, "corpus_not_found", "Corpus not found or not ready")
+        key = (corpus_id, version)
         with _processor_lock:
             cached = _processor_cache.get(key)
         if cached is not None:
@@ -457,7 +493,7 @@ async def get_processor(corpus_id):
 class QuestionRequest(BaseModel):
     model_config = {"populate_by_name": True}
 
-    question: str = Field(min_length=1, max_length=100000)
+    question: str = Field(min_length=1, max_length=settings.max_question_chars)
     schema_: str | None = Field(default=None, alias="schema")
     corpus_id: str | None = None
 
@@ -483,52 +519,86 @@ async def healthz():
 @app.get("/readyz")
 async def readyz(request: Request):
     try:
-        settings.data_dir.mkdir(parents=True, exist_ok=True)
+        await run_in_threadpool(settings.data_dir.mkdir, parents=True, exist_ok=True)
     except OSError:
         return problem(request, 503, "not_ready", "Data directory is not writable")
-    return {"ready": True, "corpora": len(store.list_corpora())}
+    if settings.api_key:
+        return {"ready": True}
+    corpora = await list_corpora_async()
+    return {"ready": True, "corpora": len(corpora)}
+
+
+def _write_json_atomic(path, data):
+    tmp_path = path.parent / f".{path.name}-{uuid.uuid4().hex}.tmp"
+    tmp_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(tmp_path, path)
 
 
 def _recover_interrupted_jobs():
     if not store.root.exists():
         return
+    cutoff = datetime.now(timezone.utc) - timedelta(days=7)
     for corpus_dir in store.root.iterdir():
         if not corpus_dir.is_dir():
             continue
-        for version_dir in corpus_dir.iterdir():
-            job_path = version_dir / "job.json"
-            manifest_path = version_dir / "manifest.json"
-            if not manifest_path.exists():
+        corpus_id = corpus_dir.name
+        try:
+            validate_corpus_id(corpus_id)
+        except ValueError:
+            continue
+        try:
+            current = store.current_version(corpus_id)
+        except (ValueError, OSError, json.JSONDecodeError):
+            current = None
+        for version_dir in sorted(corpus_dir.iterdir()):
+            if not version_dir.is_dir() or not version_dir.name.startswith("v"):
                 continue
             try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+                version = int(version_dir.name[1:])
+            except ValueError:
                 continue
-            if manifest.get("status") not in ("building", "queued"):
+            manifest = _read_json_file(version_dir / "manifest.json")
+            if manifest is None:
                 continue
-            manifest["status"] = "failed"
-            manifest["stage"] = "failed"
-            manifest["error"] = "InterruptedByRestart: build did not complete before restart"
-            try:
-                manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-                if job_path.exists():
-                    job = json.loads(job_path.read_text(encoding="utf-8"))
-                    job["status"] = "failed"
-                    job["stage"] = "failed"
-                    job["error"] = manifest["error"]
-                    job_path.write_text(json.dumps(job, indent=2), encoding="utf-8")
-            except OSError:
-                logger.exception("Could not mark interrupted job in %s", version_dir)
-
-
-@app.on_event("startup")
-async def startup_recovery():
-    await run_in_threadpool(_recover_interrupted_jobs)
+            status = manifest.get("status")
+            if status in ("building", "queued"):
+                manifest["status"] = "failed"
+                manifest["stage"] = "failed"
+                manifest["error"] = "InterruptedByRestart: build did not complete before restart"
+                try:
+                    _write_json_atomic(version_dir / "manifest.json", manifest)
+                    job = _read_json_file(version_dir / "job.json")
+                    if job is not None:
+                        job["status"] = "failed"
+                        job["stage"] = "failed"
+                        job["error"] = manifest["error"]
+                        _write_json_atomic(version_dir / "job.json", job)
+                except OSError:
+                    logger.exception("Could not mark interrupted job in %s", version_dir)
+            elif status == "ready" and (current is None or version > current):
+                try:
+                    store.publish(corpus_id, version)
+                    current = version
+                except (ValueError, OSError):
+                    logger.exception("Could not publish ready orphan version %s of %s", version, corpus_id)
+            elif status == "failed":
+                created_raw = manifest.get("created_at") or ""
+                try:
+                    created = datetime.fromisoformat(str(created_raw).replace("Z", "+00:00"))
+                except ValueError:
+                    continue
+                if created.tzinfo is None:
+                    created = created.replace(tzinfo=timezone.utc)
+                if created < cutoff and version != current:
+                    try:
+                        shutil.rmtree(version_dir)
+                    except OSError:
+                        logger.exception("Could not prune failed version %s", version_dir)
 
 
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request):
-    return templates.TemplateResponse(request, "index.html")
+    return templates.TemplateResponse(request, "index.html", {"max_question_chars": settings.max_question_chars})
 
 
 @app.post("/api/v1/corpora", status_code=202)
@@ -577,15 +647,20 @@ async def api_delete_corpus(corpus_id: str, request: Request, _auth=Depends(requ
         raise AppError(404, "corpus_not_found", "Corpus not found")
     with _jobs_lock:
         job_ids = [job_id for job_id, record in _jobs.items() if record.get("corpus_id") == corpus_id]
+    tasks = []
     for job_id in job_ids:
         task = _job_tasks.get(job_id)
         if task is not None and not task.done():
             task.cancel()
+            tasks.append(task)
         with _jobs_lock:
             _jobs.pop(job_id, None)
-    with _processor_lock:
-        for key in [key for key in _processor_cache if key[0] == corpus_id]:
-            del _processor_cache[key]
+    if tasks:
+        await asyncio.gather(*(asyncio.wait_for(asyncio.shield(task), timeout=30) for task in tasks), return_exceptions=True)
+    async with _processor_load_lock:
+        with _processor_lock:
+            for key in [key for key in _processor_cache if key[0] == corpus_id]:
+                del _processor_cache[key]
     await run_in_threadpool(store.delete, corpus_id)
     return {"deleted": True, "corpus_id": corpus_id}
 
@@ -599,13 +674,12 @@ async def api_get_job(job_id: str, request: Request, _auth=Depends(require_api_k
     return record
 
 
-@app.post("/api/v1/corpora/{corpus_id}/questions")
-async def api_ask(corpus_id: str, payload: QuestionRequest, request: Request, _auth=Depends(require_api_key)):
-    check_limits(request, ask_limiter)
+async def _ask_corpus(corpus_id: str, payload: QuestionRequest, request: Request):
     try:
         processor, version = await get_processor(corpus_id)
-    except (ValueError, OSError) as exc:
-        raise AppError(400, "invalid_corpus", str(exc)) from None
+    except (ValueError, OSError):
+        logger.exception("Corpus loading failed")
+        raise AppError(502, "corpus_load_failed", "Corpus could not be loaded") from None
     except RuntimeError:
         logger.exception("Corpus loading failed")
         raise AppError(502, "provider_error", "Corpus loading failed") from None
@@ -622,12 +696,19 @@ async def api_ask(corpus_id: str, payload: QuestionRequest, request: Request, _a
     return result
 
 
+@app.post("/api/v1/corpora/{corpus_id}/questions")
+async def api_ask(corpus_id: str, payload: QuestionRequest, request: Request, _auth=Depends(require_api_key)):
+    check_limits(request, ask_limiter)
+    return await _ask_corpus(corpus_id, payload, request)
+
+
 @app.post("/api/v1/ask")
 async def api_ask_latest(payload: QuestionRequest, request: Request, _auth=Depends(require_api_key)):
+    check_limits(request, ask_limiter)
     corpus_id = payload.corpus_id or latest_from(await list_corpora_async())
     if corpus_id is None:
         raise AppError(404, "corpus_not_found", "No corpus available")
-    return await api_ask(corpus_id, payload, request, None)
+    return await _ask_corpus(corpus_id, payload, request)
 
 
 def _html_error(status_code, message):
@@ -636,8 +717,11 @@ def _html_error(status_code, message):
 
 @app.post("/upload_pdfs/", response_class=HTMLResponse)
 async def upload_pdfs(request: Request, files: list[UploadFile] = File(...), _auth=Depends(require_api_key)):
-    check_browser_origin(request)
-    check_limits(request, upload_limiter)
+    try:
+        check_browser_origin(request)
+        check_limits(request, upload_limiter)
+    except AppError as exc:
+        return _html_error(exc.status_code, exc.message)
     try:
         corpus_id, job_id, version = await create_corpus(files)
     except AppError as exc:
@@ -655,8 +739,11 @@ async def ask_question(
     corpus_id: str = Form(""),
     _auth=Depends(require_api_key),
 ):
-    check_browser_origin(request)
-    check_limits(request, ask_limiter)
+    try:
+        check_browser_origin(request)
+        check_limits(request, ask_limiter)
+    except AppError as exc:
+        return _html_error(exc.status_code, exc.message)
     target = corpus_id.strip() or latest_from(await list_corpora_async())
     if target is None:
         return _html_error(400, "No PDFs have been uploaded and processed yet")
@@ -682,7 +769,7 @@ async def ask_question(
     else:
         final_text = str(final)
     citations_html = "".join(
-        f"<li>{html.escape(str(c.get('filename') or c.get('document_id')))} p.{html.escape(str(c.get('page')))}: {html.escape(str(c.get('quote', ''))[:300])}</li>"
+        f"<li>{html.escape(str(c.get('filename') or c.get('document_id') or 'Unknown document'))} p.{html.escape(str(c.get('page') if c.get('page') is not None else '?'))}: {html.escape(str(c.get('quote', '') or ''))[:300]}</li>"
         for c in result.get("citations", [])
     )
     citations_block = f"<ul>{citations_html}</ul>" if citations_html else ""

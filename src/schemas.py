@@ -9,6 +9,8 @@ class EvidenceFields(BaseModel):
     page: int = Field(description="Page number of the cited chunk, exactly as given in the context")
     quote: str = Field(description="Verbatim quote from the cited chunk supporting the answer")
     reasoning_summary: str = Field(description="Brief explanation of why the quoted evidence answers the question")
+    currency: str | None = Field(default=None, description="Currency stated in the evidence, such as USD or EUR")
+    fiscal_period: str | None = Field(default=None, description="Fiscal period the evidence refers to, such as FY2022")
 
 
 class NumberExtraction(EvidenceFields):

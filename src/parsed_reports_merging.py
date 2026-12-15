@@ -17,6 +17,8 @@ class PageTextPreparation:
     ):
         all_reports = []
         errors = []
+        if reports_dir and output_dir and Path(reports_dir).resolve() == Path(output_dir).resolve():
+            raise ValueError("output_dir must differ from reports_dir")
         if reports_dir:
             reports_paths = list(Path(reports_dir).glob('*.json'))
         if not reports_paths:
@@ -90,11 +92,16 @@ class PageTextPreparation:
         return "\n".join(final_blocks)
 
     def _filter_blocks(self, blocks):
-        ignored_types = {"page_footer", "picture"}
         filtered_blocks = []
         for block in blocks:
             block_type = block.get("type")
-            if block_type in ignored_types:
+            if block_type == "page_footer":
+                continue
+            if block_type == "picture":
+                children = block.get("children") or []
+                child_texts = [str(child.get("text") or "").strip() for child in children if isinstance(child, dict) and str(child.get("text") or "").strip()]
+                if child_texts:
+                    filtered_blocks.append(block)
                 continue
             filtered_blocks.append(block)
         return filtered_blocks
@@ -131,7 +138,7 @@ class PageTextPreparation:
         if not isinstance(text, str):
             return "", 0, []
         recognized_commands = "|".join(re.escape(key) for key in command_mapping.keys())
-        slash_command_pattern = rf"/({recognized_commands})(\.pl\.tnum|\.tnum\.pl|\.pl|\.tnum|\.case|\.sups)"
+        slash_command_pattern = rf"/({recognized_commands})(\.pl\.tnum|\.tnum\.pl|\.pl|\.tnum|\.case|\.sups)(?![A-Za-z])"
         corrections = []
         def replace_command(match):
             base_command = match.group(1)
@@ -256,6 +263,14 @@ class PageTextPreparation:
                     i += 1
                 group_text = self._render_list_group(group_blocks)
                 final_blocks.append(group_text)
+                continue
+            if block_type == "picture":
+                for child in block.get("children") or []:
+                    if isinstance(child, dict):
+                        child_text = (child.get("text") or "").strip()
+                        if child_text:
+                            final_blocks.append(f"{child_text}\n")
+                i += 1
                 continue
             if block_type in (
                 "text",
