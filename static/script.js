@@ -1,92 +1,330 @@
-// script.js
+const elements = {
+  themeToggle: document.getElementById("theme-toggle"),
+  apiKey: document.getElementById("api-key-input"),
+  corpusSelect: document.getElementById("corpus-select"),
+  corpusList: document.getElementById("corpus-list"),
+  dropzone: document.getElementById("dropzone"),
+  fileInput: document.getElementById("file-input"),
+  fileList: document.getElementById("file-list"),
+  uploadBtn: document.getElementById("upload-btn"),
+  jobStatus: document.getElementById("job-status"),
+  questionForm: document.getElementById("question-form"),
+  questionInput: document.getElementById("question-input"),
+  schemaSelect: document.getElementById("schema-select"),
+  askBtn: document.getElementById("ask-btn"),
+  answer: document.getElementById("answer"),
+};
 
-document.addEventListener('DOMContentLoaded', () => {
-    const htmlElement = document.documentElement;
-    const themeToggle = document.getElementById('theme-toggle');
-    const themeIconLight = document.getElementById('theme-icon-light');
-    const themeIconDark = document.getElementById('theme-icon-dark');
-    const uploadSection = document.getElementById('upload-section');
-    const questionSection = document.getElementById('question-section');
-    const uploadLoadingSpinner = document.getElementById('upload-loading-spinner');
-    const questionLoadingSpinner = document.getElementById('question-loading-spinner');
-    const uploadStatus = document.getElementById('upload-status');
-    const answerDiv = document.getElementById('answer');
+let selectedFiles = [];
 
-    // --- Theme Toggle Logic ---
+function storedTheme() {
+  try {
+    return localStorage.getItem("theme");
+  } catch (_err) {
+    return null;
+  }
+}
 
-    // Function to update icon visibility
-    const updateThemeIcons = () => {
-        if (htmlElement.classList.contains('dark')) {
-            themeIconLight.classList.add('hidden');
-            themeIconDark.classList.remove('hidden');
-        } else {
-            themeIconLight.classList.remove('hidden');
-            themeIconDark.classList.add('hidden');
-        }
-    };
+function saveTheme(value) {
+  try {
+    localStorage.setItem("theme", value);
+  } catch (_err) {
+    return;
+  }
+}
 
-    // Apply saved theme or default to system preference
-    const currentTheme = localStorage.getItem('theme');
-    if (currentTheme) {
-        htmlElement.classList.remove('light', 'dark');
-        htmlElement.classList.add(currentTheme);
-    } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-        htmlElement.classList.add('dark');
-        localStorage.setItem('theme', 'dark');
-    } else {
-        htmlElement.classList.add('light');
-        localStorage.setItem('theme', 'light');
+function applyTheme(value) {
+  document.documentElement.dataset.theme = value;
+  elements.themeToggle.setAttribute("aria-pressed", String(value === "dark"));
+}
+
+function initTheme() {
+  const saved = storedTheme();
+  if (saved === "dark" || saved === "light") {
+    applyTheme(saved);
+    return;
+  }
+  const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+  applyTheme(prefersDark ? "dark" : "light");
+}
+
+function apiHeaders(extra) {
+  const headers = Object.assign({}, extra || {});
+  const key = elements.apiKey.value.trim();
+  if (key) {
+    headers["X-API-Key"] = key;
+  }
+  return headers;
+}
+
+async function apiJson(url, options) {
+  const response = await fetch(url, options);
+  let data = null;
+  try {
+    data = await response.json();
+  } catch (_err) {
+    data = null;
+  }
+  if (!response.ok) {
+    const message = data && data.error ? data.error.message : `Request failed (${response.status})`;
+    throw new Error(message);
+  }
+  return data;
+}
+
+function setStatus(element, message, isError) {
+  element.textContent = message || "";
+  element.classList.toggle("error-text", Boolean(isError));
+}
+
+function formatFileSize(bytes) {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function renderFileList() {
+  elements.fileList.textContent = "";
+  for (const file of selectedFiles) {
+    const item = document.createElement("li");
+    item.textContent = `${file.name} (${formatFileSize(file.size)})`;
+    elements.fileList.appendChild(item);
+  }
+}
+
+function setSelectedFiles(files) {
+  selectedFiles = Array.from(files || []);
+  renderFileList();
+}
+
+async function loadCorpora(selectId) {
+  const data = await apiJson("/api/v1/corpora", { headers: apiHeaders() });
+  const corpora = data.corpora || [];
+  elements.corpusSelect.textContent = "";
+  elements.corpusList.textContent = "";
+  if (!corpora.length) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "No corpus available";
+    elements.corpusSelect.appendChild(option);
+    elements.corpusList.textContent = "No corpora yet. Upload PDFs to create one.";
+    return;
+  }
+  for (const corpus of corpora) {
+    const option = document.createElement("option");
+    option.value = corpus.corpus_id;
+    const names = (corpus.documents || []).map((doc) => doc.filename || doc.document_id).join(", ");
+    option.textContent = `${corpus.corpus_id} v${corpus.version} (${corpus.document_count} docs)`;
+    elements.corpusSelect.appendChild(option);
+    const line = document.createElement("div");
+    line.textContent = `${option.textContent}: ${names}`;
+    elements.corpusList.appendChild(line);
+  }
+  const target = selectId && corpora.some((corpus) => corpus.corpus_id === selectId) ? selectId : corpora[corpora.length - 1].corpus_id;
+  elements.corpusSelect.value = target;
+}
+
+async function pollJob(jobId, corpusId) {
+  for (let attempt = 0; attempt < 900; attempt += 1) {
+    const job = await apiJson(`/api/v1/jobs/${encodeURIComponent(jobId)}`, { headers: apiHeaders() });
+    const label = job.stage || job.status;
+    setStatus(elements.jobStatus, `Processing (${label})...`, false);
+    if (job.status === "ready") {
+      setStatus(elements.jobStatus, "Processing complete. You can ask questions now.", false);
+      await loadCorpora(corpusId);
+      elements.questionInput.focus();
+      return;
     }
-    updateThemeIcons(); // Set initial icon state
+    if (job.status === "failed") {
+      throw new Error(job.error || "Processing failed");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+  throw new Error("Processing timed out waiting for completion");
+}
 
-    themeToggle.addEventListener('click', () => {
-        if (htmlElement.classList.contains('light')) {
-            htmlElement.classList.remove('light');
-            htmlElement.classList.add('dark');
-            localStorage.setItem('theme', 'dark');
-        } else {
-            htmlElement.classList.remove('dark');
-            htmlElement.classList.add('light');
-            localStorage.setItem('theme', 'light');
-        }
-        updateThemeIcons(); // Update icons on toggle
+async function handleUpload() {
+  if (!selectedFiles.length) {
+    setStatus(elements.jobStatus, "Select at least one PDF first.", true);
+    elements.fileInput.focus();
+    return;
+  }
+  elements.uploadBtn.disabled = true;
+  try {
+    const form = new FormData();
+    for (const file of selectedFiles) {
+      form.append("files", file);
+    }
+    const created = await apiJson("/api/v1/corpora", {
+      method: "POST",
+      headers: apiHeaders(),
+      body: form,
     });
+    setStatus(elements.jobStatus, "Upload accepted. Processing...", false);
+    await pollJob(created.job_id, created.corpus_id);
+  } catch (err) {
+    setStatus(elements.jobStatus, err.message, true);
+  } finally {
+    elements.uploadBtn.disabled = false;
+  }
+}
 
-    // --- HTMX Event Listeners ---
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (className) {
+    node.className = className;
+  }
+  if (text !== undefined && text !== null) {
+    node.textContent = String(text);
+  }
+  return node;
+}
 
-    // Show question section after successful upload
-    document.body.addEventListener('htmx:afterSwap', function(event) {
-        if (event.detail.target.id === 'upload-status' && event.detail.xhr.status === 200) {
-            questionSection.classList.remove('hidden');
-            // Clear previous upload status messages and show success
-            uploadStatus.innerHTML = '<p class="text-green-600 dark:text-green-400 font-semibold mt-2">PDFs uploaded successfully! You can now ask questions.</p>';
-        }
+function formatAnswerValue(value, schema) {
+  if (value === "N/A" || value === null || value === undefined) {
+    return "N/A";
+  }
+  if (typeof value === "boolean") {
+    return value ? "Yes" : "No";
+  }
+  if (schema === "boolean") {
+    return String(value);
+  }
+  if (typeof value === "number") {
+    return new Intl.NumberFormat().format(value);
+  }
+  if (typeof value === "string" && /^-?\d+$/.test(value)) {
+    return value.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  }
+  return String(value);
+}
+
+function renderComparative(container, comparative) {
+  if (!comparative || !Array.isArray(comparative.companies)) {
+    return;
+  }
+  const table = el("table", null, "comparative");
+  const headRow = document.createElement("tr");
+  for (const heading of ["Company", "Value", "Currency", "Period", "Status"]) {
+    headRow.appendChild(el("th", heading));
+  }
+  const thead = document.createElement("thead");
+  thead.appendChild(headRow);
+  table.appendChild(thead);
+  const tbody = document.createElement("tbody");
+  for (const entry of comparative.companies) {
+    const row = document.createElement("tr");
+    row.appendChild(el("td", entry.company));
+    let valueText = entry.value === null || entry.value === undefined ? "-" : formatAnswerValue(String(entry.value), "number");
+    row.appendChild(el("td", valueText));
+    row.appendChild(el("td", entry.currency || "-"));
+    row.appendChild(el("td", entry.fiscal_period || "-"));
+    row.appendChild(el("td", entry.status + (entry.reason ? ` (${entry.reason})` : "")));
+    tbody.appendChild(row);
+  }
+  table.appendChild(tbody);
+  container.appendChild(table);
+}
+
+function renderAnswer(result) {
+  elements.answer.textContent = "";
+  const badge = el("span", result.status, result.status === "answered" ? "status-badge" : "status-badge bad");
+  elements.answer.appendChild(badge);
+  if (Array.isArray(result.final_answer)) {
+    const list = el("ul", null, "chip-list");
+    for (const item of result.final_answer) {
+      list.appendChild(el("li", item));
+    }
+    elements.answer.appendChild(list);
+  } else {
+    elements.answer.appendChild(el("p", formatAnswerValue(result.final_answer, result.schema), "final-answer"));
+  }
+  if (result.reasoning_summary) {
+    const details = document.createElement("details");
+    const summary = el("summary", "Why this answer");
+    details.appendChild(summary);
+    details.appendChild(el("p", result.reasoning_summary));
+    elements.answer.appendChild(details);
+  }
+  renderComparative(elements.answer, result.comparative);
+  if (Array.isArray(result.citations) && result.citations.length) {
+    elements.answer.appendChild(el("h3", "Sources"));
+    const list = el("ul", null, "citation-list");
+    for (const citation of result.citations) {
+      const item = document.createElement("li");
+      const label = `${citation.filename || citation.document_id} p.${citation.page}`;
+      item.appendChild(el("div", label));
+      if (citation.quote) {
+        item.appendChild(el("blockquote", citation.quote));
+      }
+      list.appendChild(item);
+    }
+    elements.answer.appendChild(list);
+  }
+  if (result.verification && Array.isArray(result.verification.issues) && result.verification.issues.length) {
+    const warning = el("p", `Verification: ${result.verification.issues.join("; ")}`, "error-text");
+    elements.answer.appendChild(warning);
+  }
+}
+
+async function handleAsk(event) {
+  event.preventDefault();
+  const corpusId = elements.corpusSelect.value;
+  if (!corpusId) {
+    setStatus(elements.jobStatus, "Upload and process PDFs first.", true);
+    return;
+  }
+  elements.askBtn.disabled = true;
+  elements.answer.textContent = "Thinking...";
+  try {
+    const result = await apiJson(`/api/v1/corpora/${encodeURIComponent(corpusId)}/questions`, {
+      method: "POST",
+      headers: apiHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        question: elements.questionInput.value,
+        schema: elements.schemaSelect.value,
+      }),
     });
+    renderAnswer(result);
+  } catch (err) {
+    elements.answer.textContent = "";
+    elements.answer.appendChild(el("p", err.message, "error-text"));
+  } finally {
+    elements.askBtn.disabled = false;
+  }
+}
 
-    // Handle loading indicators before a request is sent
-    document.body.addEventListener('htmx:beforeRequest', function(event) {
-        // HTMX's hx-indicator handles showing the spinner, but we can clear old content here.
-        if (event.detail.path === '/upload_pdfs/') {
-            uploadStatus.innerHTML = ''; // Clear previous status
-        } else if (event.detail.path === '/ask_question/') {
-            answerDiv.innerHTML = '<p class="text-gray-500 dark:text-gray-400 animate-pulse">Thinking...</p>'; // Show thinking message
-        }
-    });
+function init() {
+  initTheme();
+  elements.themeToggle.addEventListener("click", () => {
+    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    applyTheme(next);
+    saveTheme(next);
+  });
+  elements.fileInput.addEventListener("change", () => setSelectedFiles(elements.fileInput.files));
+  elements.dropzone.addEventListener("dragenter", (event) => {
+    event.preventDefault();
+    elements.dropzone.classList.add("dragging");
+  });
+  elements.dropzone.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    elements.dropzone.classList.add("dragging");
+  });
+  elements.dropzone.addEventListener("dragleave", () => {
+    elements.dropzone.classList.remove("dragging");
+  });
+  elements.dropzone.addEventListener("drop", (event) => {
+    event.preventDefault();
+    elements.dropzone.classList.remove("dragging");
+    setSelectedFiles(event.dataTransfer ? event.dataTransfer.files : []);
+  });
+  elements.uploadBtn.addEventListener("click", handleUpload);
+  elements.questionForm.addEventListener("submit", handleAsk);
+  loadCorpora().catch((err) => setStatus(elements.jobStatus, err.message, true));
+}
 
-    // Handle responses after a request has completed
-    document.body.addEventListener('htmx:afterRequest', function(event) {
-        // HTMX's hx-indicator handles hiding the spinner automatically.
-        if (event.detail.path === '/upload_pdfs/') {
-            if (event.detail.failed) { // More robust check for failure
-                uploadStatus.innerHTML = `<p class="error">Error uploading files: ${event.detail.xhr.responseText || 'Please try again.'}</p>`;
-            }
-        } else if (event.detail.path === '/ask_question/') {
-            if (event.detail.failed) {
-                answerDiv.innerHTML = `<p class="error">Error getting answer: ${event.detail.xhr.responseText || 'Please try again.'}</p>`;
-            } else if (event.detail.xhr.status === 200 && event.detail.target.id === 'answer' && !event.detail.target.innerHTML.trim()) {
-                // If no content is returned for the answer, display a default message
-                answerDiv.innerHTML = '<p class="text-gray-500 dark:text-gray-400">No specific answer found. Please try rephrasing your question.</p>';
-            }
-        }
-    });
-});
+init();

@@ -1,19 +1,13 @@
+import logging
 import re
-from typing import List, Tuple
+from typing import List
 from pathlib import Path
 import json
 
+logger = logging.getLogger(__name__)
+
 
 class PageTextPreparation:
-    def __init__(self, use_serialized_tables: bool = False, serialized_tables_instead_of_markdown: bool = False):
-        """Initialize with option to add serialized tables to markdown ones.
-
-        Args:
-            use_serialized_tables (bool): Whether to use serialized table data. Defaults to False.
-            serialized_tables_instead_of_markdown (bool): Whether to replace markdown with serialized text. Defaults to False.
-        """
-        self.use_serialized_tables = use_serialized_tables
-        self.serialized_tables_instead_of_markdown = serialized_tables_instead_of_markdown
 
     def process_reports(
         self, 
@@ -21,112 +15,81 @@ class PageTextPreparation:
         reports_paths: List[Path] = None, 
         output_dir: Path = None
     ):
-        """Process reports from a directory or list of paths, returning a list of processed reports 
-        and saving them to an output directory if specified.
-
-        Args:
-            reports_dir (Path, optional): Directory containing the JSON report files. Defaults to None.
-            reports_paths (List[Path], optional): List of paths to JSON report files. Defaults to None.
-            output_dir (Path, optional): Directory where processed reports will be saved. Defaults to None.
-
-        Returns:
-            List[dict]: List of processed report data.
-        """
         all_reports = []
+        errors = []
         if reports_dir:
-            reports_paths = list(reports_dir.glob('*.json'))
+            reports_paths = list(Path(reports_dir).glob('*.json'))
+        if not reports_paths:
+            raise ValueError("No reports provided: pass reports_dir or non-empty reports_paths")
         for report_path in reports_paths:
-            with open(report_path, 'r', encoding='utf-8') as file:
-                report_data = json.load(file)
-            full_report_text = self.process_report(report_data)
-            report = {"metainfo": report_data['metainfo'], "content": full_report_text}
+            try:
+                with open(report_path, 'r', encoding='utf-8') as file:
+                    report_data = json.load(file)
+                if not isinstance(report_data, dict):
+                    raise ValueError("Report is not a JSON object")
+                full_report_text = self.process_report(report_data)
+            except (OSError, json.JSONDecodeError, ValueError, TypeError, KeyError, AttributeError) as e:
+                logger.error("Failed report %s: %s", report_path, e)
+                errors.append(f"{Path(report_path).name}: {e}")
+                continue
+            report = {"metainfo": report_data.get('metainfo', {}), "content": full_report_text}
             all_reports.append(report)
             if output_dir:
+                output_dir = Path(output_dir)
                 output_dir.mkdir(parents=True, exist_ok=True)
-                with open(output_dir / report_path.name, 'w', encoding='utf-8') as file:
+                tmp_path = output_dir / f".{Path(report_path).name}.tmp"
+                final_path = output_dir / Path(report_path).name
+                with open(tmp_path, 'w', encoding='utf-8') as file:
                     json.dump(report, file, indent=2, ensure_ascii=False)
+                tmp_path.replace(final_path)
+        if errors:
+            raise RuntimeError(f"Failed to merge {len(errors)} report(s): " + "; ".join(errors[:10]))
         return all_reports
         
     def process_report(self, report_data):
-        """Process a single report, returning a list of processed pages and printing a message if corrections were made.
-
-        Args:
-            report_data (dict): The raw report data from a JSON file.
-
-        Returns:
-            dict: Processed report with pages and placeholder for chunks.
-        """
-        self.report_data = report_data
+        tables_by_id = {}
+        for table in report_data.get("tables") or []:
+            if isinstance(table, dict) and table.get("table_id") is not None and table["table_id"] not in tables_by_id:
+                tables_by_id[table["table_id"]] = table
         processed_pages = []
         total_corrections = 0
-        corrections_list = []
-        for page_content in self.report_data["content"]:
-            page_number = page_content["page"]
-            page_text = self.prepare_page_text(page_number)
+        for page_content in (report_data.get("content") or []):
+            if not isinstance(page_content, dict):
+                logger.warning("Skipping non-object page entry in report")
+                continue
+            page_number = page_content.get("page")
+            if page_number is None:
+                logger.warning("Skipping page entry without a page number")
+                continue
+            page_text = self.prepare_page_text(page_content, tables_by_id)
             cleaned_text, corrections_count, corrections = self._clean_text(page_text)
             total_corrections += corrections_count
-            corrections_list.extend(corrections)
             page_data = {
                 "page": page_number,
                 "text": cleaned_text
             }
             processed_pages.append(page_data)
         if total_corrections > 0:
-            print(
-                f"Fixed {total_corrections} occurrences in the file "
-                f"{self.report_data['metainfo']['sha1_name']}"
-            )
-            print(corrections_list[:30])
+            sha = (report_data.get('metainfo') or {}).get('source_stem', 'unknown')
+            logger.info("Fixed %d occurrences in %s", total_corrections, sha)
         processed_report = {
-            "chunks": None,
+            "chunks": [],
             "pages": processed_pages
         }
         return processed_report
 
-    def prepare_page_text(self, page_number):
-        """Main method to process page blocks and return assembled string.
-
-        Args:
-            page_number (int): The page number to process.
-
-        Returns:
-            str: The formatted and assembled text for the page.
-        """
-        page_data = self._get_page_data(page_number)
+    def prepare_page_text(self, page_data, tables_by_id):
         if not page_data or "content" not in page_data:
             return ""
-        blocks = page_data["content"]
-        filtered_blocks = self._filter_blocks(blocks)
-        final_blocks = self._apply_formatting_rules(filtered_blocks)
+        blocks = page_data["content"] or []
+        filtered_blocks = self._filter_blocks([b for b in blocks if isinstance(b, dict)])
+        final_blocks = self._apply_formatting_rules(filtered_blocks, tables_by_id)
         if final_blocks:
             final_blocks[0] = final_blocks[0].lstrip()
             final_blocks[-1] = final_blocks[-1].rstrip()
         return "\n".join(final_blocks)
 
-    def _get_page_data(self, page_number):
-        """Returns page dict for given page number, or None if not found.
-
-        Args:
-            page_number (int): The page number to retrieve.
-
-        Returns:
-            dict: The page data, or None if the page is not found.
-        """
-        all_pages = self.report_data.get("content", [])
-        for page in all_pages:
-            if page.get("page") == page_number:
-                return page
-        return None
-
     def _filter_blocks(self, blocks):
-        """Remove blocks of ignored types.
-
-        Args:
-            blocks (List[dict]): List of block data from the page.
-
-        Returns:
-            List[dict]: Filtered list of blocks, excluding ignored types.
-        """
         ignored_types = {"page_footer", "picture"}
         filtered_blocks = []
         for block in blocks:
@@ -137,14 +100,6 @@ class PageTextPreparation:
         return filtered_blocks
     
     def _clean_text(self, text):
-        """Clean text using regex substitutions and count corrections.
-
-        Args:
-            text (str): The raw text to clean.
-
-        Returns:
-            Tuple[str, int, List[Tuple[str, str]]]: Cleaned text, number of corrections, and list of correction pairs.
-        """
         command_mapping = {
             'zero': '0',
             'one': '1', 
@@ -173,11 +128,10 @@ class PageTextPreparation:
             'parenleft': '(',
             'wedge.1_E': '',
         }
-        recognized_commands = "|".join(command_mapping.keys())
+        if not isinstance(text, str):
+            return "", 0, []
+        recognized_commands = "|".join(re.escape(key) for key in command_mapping.keys())
         slash_command_pattern = rf"/({recognized_commands})(\.pl\.tnum|\.tnum\.pl|\.pl|\.tnum|\.case|\.sups)"
-        occurrences_amount = len(re.findall(slash_command_pattern, text))
-        occurrences_amount += len(re.findall(r'glyph<[^>]*>', text))
-        occurrences_amount += len(re.findall(r'/([A-Z])\.cap', text))
         corrections = []
         def replace_command(match):
             base_command = match.group(1)
@@ -196,38 +150,23 @@ class PageTextPreparation:
         text = re.sub(slash_command_pattern, replace_command, text)
         text = re.sub(r'glyph<[^>]*>', replace_glyph, text)
         text = re.sub(r'/([A-Z])\.cap', replace_cap, text)
-        return text, occurrences_amount, corrections
+        return text, len(corrections), corrections
     
     def _block_ends_with_colon(self, block):
-        """Check if block text ends with colon for relevant block types.
-
-        Args:
-            block (dict): The block data to check.
-
-        Returns:
-            bool: True if the block ends with a colon and is of a relevant type.
-        """
         block_type = block.get("type")
-        text = block.get("text", "").rstrip()
+        text = (block.get("text") or "").rstrip()
         if block_type in {"text", "caption", "section_header", "paragraph"}:
             return text.endswith(":")
         return False
 
-    def _apply_formatting_rules(self, blocks):
-        """Transform blocks according to formatting rules.
-
-        Args:
-            blocks (List[dict]): List of filtered block data.
-
-        Returns:
-            List[str]: List of formatted text blocks.
-        """
+    def _apply_formatting_rules(self, blocks, tables_by_id):
         page_header_in_first_3 = False
         section_header_in_first_3 = False
         for blk in blocks[:3]:
-            if blk["type"] == "page_header":
+            blk_type = blk.get("type") if isinstance(blk, dict) else None
+            if blk_type == "page_header":
                 page_header_in_first_3 = True
-            if blk["type"] == "section_header":
+            if blk_type == "section_header":
                 section_header_in_first_3 = True
         final_blocks = []
         first_section_header_index = 0
@@ -236,7 +175,7 @@ class PageTextPreparation:
         while i < n:
             block = blocks[i]
             block_type = block.get("type")
-            text = block.get("text", "").strip()
+            text = (block.get("text") or "").strip()
             if block_type == "page_header":
                 prefix = "\n# " if i < 3 else "\n## "
                 final_blocks.append(f"{prefix}{text}\n")
@@ -256,14 +195,14 @@ class PageTextPreparation:
                 i += 1
                 continue
             if block_type == "paragraph":
-                if self._block_ends_with_colon(block) and i + 1 < n:
-                    next_block_type = blocks[i + 1].get("type")
-                    if next_block_type not in ("table", "list_item"):
-                        final_blocks.append(f"\n### {text}\n")
-                        i += 1
-                        continue
-                else:
-                    final_blocks.append(f"\n### {text}\n")
+                next_is_group = (
+                    self._block_ends_with_colon(block)
+                    and i + 1 < n
+                    and blocks[i + 1].get("type") in ("table", "list_item")
+                )
+                if not next_is_group:
+                    if text:
+                        final_blocks.append(f"{text}\n")
                     i += 1
                     continue
             if block_type == "table" or (
@@ -283,7 +222,6 @@ class PageTextPreparation:
                 if header_for_table:
                     group_blocks.append(header_for_table)
                 group_blocks.append(table_block)
-                footnote_candidates_start = i
                 if i < n:
                     maybe_text_block = blocks[i]
                     if maybe_text_block.get("type") == "text":
@@ -293,7 +231,7 @@ class PageTextPreparation:
                 while i < n and blocks[i].get("type") == "footnote":
                     group_blocks.append(blocks[i])
                     i += 1
-                group_text = self._render_table_group(group_blocks)
+                group_text = self._render_table_group(group_blocks, tables_by_id)
                 final_blocks.append(group_text)
                 continue
             if block_type == "list_item" or (
@@ -334,51 +272,39 @@ class PageTextPreparation:
                     final_blocks.append(f"{text}\n")
                     i += 1
                 continue
-            raise ValueError(f"Unknown block type: {block_type}")
+            logger.warning("Unknown block type %r, passing through as text", block_type)
+            if text:
+                final_blocks.append(f"{text}\n")
+            i += 1
         return final_blocks
 
-    def _render_table_group(self, group_blocks):
-        """Render table group with optional header, text and footnotes.
-
-        Args:
-            group_blocks (List[dict]): List of blocks in the table group.
-
-        Returns:
-            str: Formatted text for the table group.
-        """
+    def _render_table_group(self, group_blocks, tables_by_id):
         chunk = []
         for blk in group_blocks:
             blk_type = blk.get("type")
-            blk_text = blk.get("text", "").strip()
+            blk_text = (blk.get("text") or "").strip()
             if blk_type in {"text", "caption", "section_header", "paragraph"}:
                 chunk.append(f"{blk_text}\n")
             elif blk_type == "table":
                 table_id = blk.get("table_id")
                 if table_id is None:
+                    logger.warning("Table block without table_id skipped")
                     continue
-                table_markdown = self._get_table_by_id(table_id)
+                table_markdown = self._get_table_by_id(tables_by_id, table_id)
                 chunk.append(f"{table_markdown}\n")
             elif blk_type == "footnote":
                 chunk.append(f"{blk_text}\n")
-            elif blk_type == "text":
-                chunk.append(f"{blk_text}\n")
             else:
-                raise ValueError(f"Unexpected block type in table group: {blk_type}")
+                logger.warning("Unexpected block type %r in table group, passing through", blk_type)
+                if blk_text:
+                    chunk.append(f"{blk_text}\n")
         return "\n" + "".join(chunk) + "\n"
 
     def _render_list_group(self, group_blocks):
-        """Render list group with optional header, text and footnotes.
-
-        Args:
-            group_blocks (List[dict]): List of blocks in the list group.
-
-        Returns:
-            str: Formatted text for the list group.
-        """
         chunk = []
         for blk in group_blocks:
             blk_type = blk.get("type")
-            blk_text = blk.get("text", "").strip()
+            blk_text = (blk.get("text") or "").strip()
             if blk_type in {"text", "caption", "section_header", "paragraph"}:
                 chunk.append(f"{blk_text}\n")
             elif blk_type == "list_item":
@@ -393,60 +319,9 @@ class PageTextPreparation:
                 chunk.append(f"{blk_text}\n")
         return "\n" + "".join(chunk) + "\n"
 
-    def _get_table_by_id(self, table_id):
-        """Get table representation by ID from report data.
-
-        Args:
-            table_id: The ID of the table to retrieve.
-
-        Returns:
-            str: Markdown or serialized text representation of the table.
-        """
-        for t in self.report_data.get("tables", []):
-            if t.get("table_id") == table_id:
-                if self.use_serialized_tables:
-                    return self._get_serialized_table_text(t, self.serialized_tables_instead_of_markdown)
-                return t.get("markdown", "")
-        raise ValueError(f"Table with ID={table_id} not found in report_data!")
-    
-    def _get_serialized_table_text(self, table, serialized_tables_instead_of_markdown):
-        """Convert serialized table format to text string.
-
-        Args:
-            table (dict): Table object containing serialized data.
-            serialized_tables_instead_of_markdown (bool): Whether to use serialized text instead of markdown.
-
-        Returns:
-            str: Concatenated information blocks or markdown as fallback.
-        """
-        if not table.get("serialized"):
-            return table.get("markdown", "")
-        info_blocks = table["serialized"].get("information_blocks", [])
-        text_blocks = [block["information_block"] for block in info_blocks]
-        serialized_text = "\n".join(text_blocks)
-        if serialized_tables_instead_of_markdown:
-            return serialized_text
-        else:
-            markdown = table.get("markdown", "")
-            combined_text = f"{markdown}\nDescription of the table entities:\n{serialized_text}"
-            return combined_text
-
-    def export_to_markdown(self, reports_dir: Path, output_dir: Path):
-        """Export processed reports to markdown files.
-
-        Args:
-            reports_dir (Path): Directory containing JSON report files.
-            output_dir (Path): Directory where markdown files will be saved.
-        """
-        output_dir.mkdir(parents=True, exist_ok=True)
-        for report_path in reports_dir.glob("*.json"):
-            with open(report_path, 'r', encoding='utf-8') as f:
-                report_data = json.load(f)
-            processed_report = self.process_report(report_data)
-            document_text = ""
-            for page in processed_report['pages']:
-                document_text += f"\n\n---\n\n# Page {page['page']}\n\n"
-                document_text += page['text']
-            report_name = report_data['metainfo']['sha1_name']
-            with open(output_dir / f"{report_name}.md", "w", encoding="utf-8") as f:
-                f.write(document_text)
+    def _get_table_by_id(self, tables_by_id, table_id):
+        table = tables_by_id.get(table_id)
+        if table is None:
+            logger.warning("Table ID=%s not found, returning empty string", table_id)
+            return ""
+        return table.get("markdown", "") or ""

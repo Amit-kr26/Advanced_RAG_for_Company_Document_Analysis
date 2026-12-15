@@ -1,92 +1,105 @@
 # Advanced RAG for Company Document Analysis
 
-## Overview
+Upload annual-report PDFs, build a searchable corpus, and ask questions that are answered only from retrieved evidence — with citations, verification, and deterministic comparisons.
 
-This project implements an advanced Retrieval-Augmented Generation (RAG) system designed specifically for analyzing company documents, such as annual reports in PDF format. It leverages the power of large language models from OpenAI and Gemini to provide accurate and contextually relevant answers to user queries about these documents. The system processes PDFs, extracts structured data like tables, and uses sophisticated prompt engineering to ensure precise and consistent outputs, making it ideal for enterprise-level document analysis.
+## How it works
 
-## Key Features
+1. **Parse** — Docling converts each PDF to structured JSON (text blocks, tables with grids, pictures metadata).
+2. **Merge** — parsed blocks become clean page text with markdown tables grouped with their headers and footnotes.
+3. **Chunk** — pages are split into token-bounded chunks. Markdown tables stay intact (oversized tables are row-split with headers repeated), and each chunk carries its section heading as context.
+4. **Embed** — chunks are embedded with the configured embedding model and stored in per-document FAISS indexes, each with an ID manifest that is validated (model, dimensions, chunk count, chunk IDs) before use.
+5. **Retrieve** — dense vector search and BM25 are fused with reciprocal rank fusion, de-duplicated, and gated by a minimum similarity.
+6. **Answer** — the model extracts a typed, evidence-carrying answer (verbatim quote, chunk ID, page, raw and normalized value, currency, scale, fiscal period). Deterministic verification checks the quote, page, scale arithmetic, currency, and period before the answer is accepted. Comparative questions extract one verified value per company and pick the winner in code.
 
-- **Company Document Specialization** Tailored for annual reports, adept at parsing financial tables, business terminology, and multi-page structures.
+Corpora are versioned: each upload builds a new immutable version offline and publishes it atomically, so a failed build never disturbs the previously published corpus.
 
-- **Advanced Prompt Engineering** Leverages sophisticated prompts (see prompts.py) to rephrase questions, answer with RAG context, and enforce structured outputs (names, numbers, booleans, lists, comparisons).
+## Setup
 
-- **Multi-Provider Flexibility**: Seamlessly integrates with OpenAI and Gemini APIs for robust language model support.
+Requires Python 3.11 or 3.12 (pinned dependencies do not yet support newer versions).
 
-- **Table Serialization**: Transforms tables into context-independent blocks, enhancing tabular data comprehension.
-
-- **Parallel Processing**: Boosts efficiency with asynchronous and parallel API request handling.
-
-- **Structured Outputs**: Uses Pydantic models to ensure consistent, schema-driven responses for downstream use.
-
-- **Robust Design**: Features retry logic, JSON repair, and error handling for reliability.
-
-### Beyond Vanilla RAG
-
-Unlike a standard RAG system that handles generic text corpora, thid project excels in:
-
-- **Domain-Specific Parsing**: Tackles the intricate layouts of annual reports, including financial statements and tables.
-
-- **Contextual Table Understanding**: Serializes tables with surrounding context for accurate interpretation.
-
-- **Precision Answer Formats**: Delivers answers in strict schemas (e.g., exact numbers, full names) via prompts.py.
-
-- **Enhanced Retrieval**: Combines vector similarity with optional reranking for superior relevance.
-
-## Pipeline Overview
-
-- **PDF Parsing**: Extracts text, tables, and images from PDFs (pdf_parsing.py).
-
-- **Text Splitting**: Breaks text into chunks for embedding (text_splitter.py).
-
-- **Table Serialization**: Converts tables into usable blocks (tables_serialization.py).
-
-- **Vector Ingestion**: Stores embeddings in FAISS databases (ingestion.py).
-
-- **Retrieval**: Fetches relevant chunks for queries (retrieval.py).
-
-- **Reranking**: Refines results for accuracy (reranking.py).
-
-- **Question Answering**: Generates precise answers using RAG context (questions_processing.py).
-
-### Usage Example
-``` python
-from src.pipeline import Pipeline
-from src.questions_processing import QuestionsProcessor
-
-# Initialize and process PDFs
-pipeline = Pipeline(root_path="path/to/pdfs")
-pipeline.process_uploaded_pdfs()
-
-# Ask a question
-processor = QuestionsProcessor(vector_db_dir="path/to/vector_dbs", documents_dir="path/to/chunked_reports")
-question = "What was Company X's revenue in 2022?"
-answer = processor.process_question(question)
-print(answer)
+```bash
+cp .env.example .env
+pip install -r requirements.txt
 ```
 
-## File Descriptions
-- ``__init__.py``: Initializes the package.
+The LLM layer is provider-generic and configured entirely through `.env`. Any OpenAI-compatible endpoint works (OpenAI, a Gemini OpenAI-compatible endpoint, a local server such as Ollama or vLLM) by setting `LLM_BASE_URL`. Models are never hardcoded in call paths: `LLM_CHAT_MODEL`, `LLM_MINI_MODEL`, and `LLM_EMBEDDING_MODEL` select them. Legacy names (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `ANSWERING_MODEL`, `EXTRACT_MODEL`, `MINI_MODEL`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, `OPENAI_TIMEOUT_S`) are accepted as fallbacks. Settings are loaded from `.env` in the project root automatically.
 
-- ``api_request_parallel_processor.py``: Processes API requests concurrently while respecting rate limits.
+| Variable | Default | Meaning |
+|---|---|---|
+| `LLM_API_KEY` | required | API key for the configured endpoint |
+| `LLM_BASE_URL` | OpenAI default | API base URL of any OpenAI-compatible provider |
+| `LLM_CHAT_MODEL` | `gpt-4o-2024-08-06` | Model used for extraction |
+| `LLM_MINI_MODEL` | chat model | Model reserved for lightweight tasks |
+| `LLM_EMBEDDING_MODEL` | `text-embedding-3-large` | Embedding model (must match when querying an existing corpus) |
+| `LLM_EMBEDDING_DIMENSIONS` | provider native | Truncated embedding size, if supported |
+| `LLM_TIMEOUT_S` | `60` | Per-call timeout |
+| `MIN_SIMILARITY` | `0.10` | Minimum cosine similarity for evidence |
+| `MAX_CONTEXT_CHARS` | `24000` | Context budget per question |
+| `CHUNK_SIZE_TOKENS` / `CHUNK_OVERLAP_TOKENS` | `300` / `50` | Chunking |
+| `PARSE_WORKERS` / `PARSE_BATCH_SIZE` | `4` / `2` | PDF parsing parallelism |
+| `LOG_LEVEL` | `INFO` | Logging verbosity |
+| `MAX_FILES` / `MAX_FILE_SIZE_MB` / `MAX_TOTAL_MB` | `10` / `20` / `100` | Upload limits, enforced while streaming |
+| `MAX_QUESTION_CHARS` | `4000` | Question length limit |
+| `RATE_LIMIT_PER_MINUTE` | `60` | Per-client request budget |
+| `API_KEY` | empty (disabled) | If set, callers must send it as the `X-API-Key` header |
+| `HOST` / `PORT` | `127.0.0.1` / `8000` | Bind address |
 
-- ``api_requests.py``: Manages interactions with OpenAI and Gemini APIs for embeddings and answers.
+## Run
 
-- ``ingestion.py``: Creates FAISS vector databases from chunked reports for retrieval.
+```bash
+python app.py
+```
 
-- ``parsed_reports_merging.py``: Cleans and formats parsed report content into structured text.
+Open `http://127.0.0.1:8000/`, upload PDFs, wait for processing to finish, then ask questions. For comparisons, quote company names: `Which company had higher revenue in 2022, "Apple" or "Microsoft"?`
 
-- ``pdf_parsing.py``: Converts PDFs into JSON reports with text, tables, and metadata.
+## HTTP API
 
-- ``pipeline.py``: Orchestrates the PDF processing and vector database creation workflow.
+| Endpoint | Description |
+|---|---|
+| `GET /` | Web UI |
+| `GET /healthz` | Liveness: process up and config loaded (corpus count included when no API key is set) |
+| `GET /readyz` | Readiness: data directory can be created |
+| `POST /api/v1/corpora` | Upload PDFs (`files`), returns `202 {corpus_id, job_id, version}` |
+| `POST /api/v1/corpora/{corpus_id}/versions` | Add PDFs as a new corpus version |
+| `GET /api/v1/corpora` | List corpora with document metadata |
+| `GET /api/v1/corpora/{corpus_id}` | Corpus manifest for the published version |
+| `DELETE /api/v1/corpora/{corpus_id}` | Delete a corpus and all its versions |
+| `GET /api/v1/jobs/{job_id}` | Build job status and stage (`queued`, `parsing`, `merging`, `chunking`, `embedding`, `ready`, `failed`) |
+| `POST /api/v1/corpora/{corpus_id}/questions` | JSON `{question, schema?}` → `{status, schema, final_answer, reasoning_summary, citations, verification, comparative, usage}` |
+| `POST /api/v1/ask` | Same, against the most recent corpus |
+| `POST /upload_pdfs/` / `POST /ask_question/` | HTML-fragment adapters for form clients |
 
-- ``prompts.py``: Defines advanced prompts and schemas for rephrasing questions and generating structured answers (e.g., RephrasedQuestionsPrompt, AnswerWithRAGContextNumberPrompt).
+`schema` is one of `auto` (inferred from the question), `number`, `name`, `names`, `boolean`, `comparative`. Answers carry `status` (`answered`, `not_found`, `invalid_evidence`) and `citations` with document, page, chunk ID, quote, and score. Comparative answers include per-company values, currencies, periods, and exclusion reasons, with the winner selected deterministically.
 
-- ``questions_processing.py``: Answers queries using retrieved document chunks and RAG.
+Errors use a single JSON shape: `{"error": {"code", "message", "request_id"}}`.
 
-- ``reranking.py``: Reranks retrieved chunks for relevance using LLM-based scoring.
+Programmatic use:
 
-- ``retrieval.py``: Retrieves relevant chunks from vector databases using FAISS.
+```bash
+JOB=$(curl -s -F files=@report.pdf http://127.0.0.1:8000/api/v1/corpora)
+curl -s -H 'Content-Type: application/json' \
+  -d '{"question": "What was total revenue in 2022?", "schema": "number"}' \
+  http://127.0.0.1:8000/api/v1/corpora/<corpus_id>/questions
+```
 
-- ``tables_serialization.py``: Serializes tables into context-independent blocks with OpenAI.
+## Layout
 
-- ``text_splitter.py``: Splits report text into chunks, preserving tables for embedding.
+- `app.py` — FastAPI app, corpus/job/question endpoints, streaming uploads, auth and rate limiting
+- `src/config.py` — single validated settings object built from `.env`
+- `src/store.py` — versioned corpus storage with atomic publishing
+- `src/pdf_parsing.py` — Docling PDF conversion to structured JSON
+- `src/parsed_reports_merging.py` — page text preparation with table grouping
+- `src/text_splitter.py` — table-aware, heading-aware chunking
+- `src/ingestion.py` — embedding and FAISS index creation with alignment guarantees
+- `src/retrieval.py` — hybrid dense + BM25 retrieval with rank fusion
+- `src/llm.py` — provider-generic LLM client (chat extraction and embeddings)
+- `src/prompts.py` — extraction instructions per answer kind
+- `src/schemas.py` — evidence-carrying extraction schemas
+- `src/verification.py` — deterministic quote/page/scale/currency/period checks
+- `src/questions_processing.py` — question routing, schema inference, per-company comparison
+- `src/pipeline.py` — parse → merge → chunk → embed orchestration
+- `templates/`, `static/` — web UI (no third-party runtime assets)
+
+## Data layout
+
+Runtime state lives under `data/corpora/<corpus_id>/v<n>/` (`raw/`, `parsed/`, `merged/`, `chunked/`, `vector_dbs/`, `manifest.json`, `job.json`). The published version is selected by an atomically-swapped `current.json` pointer. The `data/` directory is git-ignored; delete it to reset the application to an empty state.

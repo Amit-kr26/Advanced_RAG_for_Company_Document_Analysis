@@ -1,132 +1,696 @@
-from fastapi import FastAPI, Request, UploadFile, File, Form
-from fastapi.responses import HTMLResponse
-from fastapi.templating import Jinja2Templates
-from fastapi.staticfiles import StaticFiles
-from pathlib import Path
-import shutil
+import asyncio
+import hashlib
+import hmac
+import html
+import json
 import logging
-from src.pipeline import Pipeline, RunConfig
-from src.retrieval import VectorRetriever
-from src.questions_processing import QuestionsProcessor
+import os
+import shutil
+import threading
+import time
+import uuid
+from collections import deque
+from pathlib import Path
 
-# Configure logging
-logging.basicConfig(level=logging.DEBUG, format='%(asctime)s - %(levelname)s - %(message)s')
+from fastapi import Depends, FastAPI, File, Form, Header, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from src.config import Settings
+from src.ingestion import safe_document_stem
+from src.llm import LLMClient
+from src.pipeline import Pipeline
+from src.questions_processing import QuestionsProcessor
+from src.retrieval import VectorRetriever
+from src.store import CorpusStore, validate_corpus_id
+
+BASE_DIR = Path(__file__).resolve().parent
+settings = Settings.from_env(BASE_DIR)
+logging.basicConfig(level=settings.log_level, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
 
-# Initialize FastAPI app
-app = FastAPI(
-    title="PDF Question Answering API",
-    description="Upload PDFs and ask questions about their content.",
-    version="1.0.0"
-)
+store = CorpusStore(settings.data_dir)
+llm_client = LLMClient(settings)
 
-# Define paths
-root_path = Path.cwd()
-upload_dir = root_path / "uploaded_pdfs"
-upload_dir.mkdir(exist_ok=True)
+app = FastAPI(title="PDF Question Answering API", description="Upload PDFs and ask questions about their content.", version="2.0.0")
+app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
-# Initialize pipeline with default run config
-logger.debug("Initializing Pipeline...")
-pipeline = Pipeline(root_path, run_config=RunConfig())
-logger.debug("Pipeline initialized successfully")
+_jobs = {}
+_jobs_lock = threading.Lock()
+_job_tasks = {}
+_processor_cache = {}
+_processor_lock = threading.Lock()
+_processor_load_lock = asyncio.Lock()
+_version_lock = asyncio.Lock()
+_build_semaphore = asyncio.Semaphore(1)
+_publish_lock = threading.Lock()
 
-# Global variables to hold initialized components
-retriever = None
-questions_processor = None
+if not settings.api_key and settings.host not in ("127.0.0.1", "localhost", "::1"):
+    logger.warning("API_KEY is not set and HOST=%s is not loopback; endpoints are unauthenticated", settings.host)
 
-# Serve static files and templates
-app.mount("/static", StaticFiles(directory="static"), name="static")
-templates = Jinja2Templates(directory="templates")
 
-# Home page route
+class AppError(Exception):
+    def __init__(self, status_code, code, message):
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+
+
+class RateLimiter:
+    def __init__(self, per_minute):
+        self.per_minute = per_minute
+        self.hits = {}
+        self.lock = threading.Lock()
+
+    def check(self, key):
+        now = time.monotonic()
+        with self.lock:
+            if len(self.hits) > 10000:
+                stale = [name for name, queue in self.hits.items() if not queue or now - queue[-1] > 60]
+                for name in stale:
+                    del self.hits[name]
+            queue = self.hits.setdefault(key, deque())
+            while queue and now - queue[0] > 60:
+                queue.popleft()
+            if len(queue) >= self.per_minute:
+                raise AppError(429, "rate_limited", "Rate limit exceeded")
+            queue.append(now)
+
+
+ask_limiter = RateLimiter(settings.rate_limit_per_minute)
+upload_limiter = RateLimiter(max(1, settings.rate_limit_per_minute // 6))
+poll_limiter = RateLimiter(settings.rate_limit_per_minute * 5)
+
+
+def problem(request, status_code, code, message):
+    request_id = getattr(request.state, "request_id", None) if request is not None else None
+    return JSONResponse(
+        status_code=status_code,
+        content={"error": {"code": code, "message": message, "request_id": request_id}},
+    )
+
+
+@app.exception_handler(AppError)
+async def app_error_handler(request, exc):
+    return problem(request, exc.status_code, exc.code, exc.message)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request, exc):
+    first = exc.errors()[0] if exc.errors() else {}
+    message = str(first.get("msg") or "Invalid request")
+    return problem(request, 422, "validation_error", message)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_error_handler(request, exc):
+    return problem(request, exc.status_code, "http_error", str(exc.detail))
+
+
+@app.exception_handler(Exception)
+async def unhandled_error_handler(request, exc):
+    logger.exception("Unhandled error")
+    return problem(request, 500, "internal_error", "Internal server error")
+
+
+def check_browser_origin(request):
+    fetch_site = request.headers.get("sec-fetch-site", "")
+    if fetch_site and fetch_site not in ("same-origin", "none"):
+        raise AppError(403, "forbidden_origin", "Cross-site requests are not allowed")
+
+
+@app.middleware("http")
+async def request_middleware(request, call_next):
+    request.state.request_id = uuid.uuid4().hex
+    if request.method == "POST" and (request.url.path.startswith("/api/v1/corpora") or request.url.path == "/upload_pdfs/"):
+        content_length = request.headers.get("content-length", "")
+        if content_length.isdigit() and int(content_length) > settings.max_total_bytes + 16 * 1024 * 1024:
+            return problem(request, 413, "upload_too_large", "Total upload too large")
+    response = await call_next(request)
+    response.headers["X-Request-Id"] = request.state.request_id
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    return response
+
+
+def require_api_key(x_api_key: str | None = Header(default=None)):
+    if settings.api_key and not hmac.compare_digest(x_api_key or "", settings.api_key):
+        raise AppError(401, "unauthorized", "Missing or invalid API key")
+
+
+def client_key(request):
+    return request.client.host if request.client else "unknown"
+
+
+def check_limits(request, limiter):
+    limiter.check(client_key(request))
+
+
+def _job_record(job_id):
+    with _jobs_lock:
+        record = _jobs.get(job_id)
+        return dict(record) if record is not None else None
+
+
+def _update_job(job_id, **changes):
+    with _jobs_lock:
+        record = _jobs.get(job_id)
+        if record is None:
+            return None
+        record.update(changes)
+        record["updated_at"] = time.time()
+        snapshot = dict(record)
+    try:
+        if not store.corpus_dir(record["corpus_id"]).exists():
+            return snapshot
+        version_dir = store.version_dir(record["corpus_id"], record["version"])
+        version_dir.mkdir(parents=True, exist_ok=True)
+        tmp_path = version_dir / ".job.json.tmp"
+        tmp_path.write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
+        os.replace(tmp_path, version_dir / "job.json")
+    except (OSError, ValueError):
+        pass
+    return snapshot
+
+
+def _find_job(job_id):
+    record = _job_record(job_id)
+    if record is not None:
+        return record
+    if not store.root.exists():
+        return None
+    for corpus_dir in store.root.iterdir():
+        if not corpus_dir.is_dir():
+            continue
+        for version_dir in corpus_dir.iterdir():
+            job_path = version_dir / "job.json"
+            if job_path.exists():
+                try:
+                    data = json.loads(job_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if data.get("job_id") == job_id:
+                    return data
+            manifest_path = version_dir / "manifest.json"
+            if manifest_path.exists():
+                try:
+                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if manifest.get("job_id") == job_id:
+                    return {
+                        "job_id": job_id,
+                        "corpus_id": manifest.get("corpus_id"),
+                        "version": manifest.get("version"),
+                        "status": manifest.get("status"),
+                        "stage": manifest.get("stage"),
+                        "error": manifest.get("error"),
+                    }
+    return None
+
+
+async def _run_build_job(job_id, corpus_id, version):
+    async with _build_semaphore:
+        _update_job(job_id, status="running", stage="parsing")
+        try:
+            version_dir = store.version_dir(corpus_id, version)
+
+            def progress(stage):
+                if not store.corpus_dir(corpus_id).exists():
+                    raise RuntimeError("Corpus was deleted during build")
+                _update_job(job_id, stage=stage)
+
+            documents = await run_in_threadpool(Pipeline(settings).build, version_dir, progress)
+            manifest = store.load_manifest(corpus_id, version)
+            manifest["documents"] = documents
+            manifest["status"] = "ready"
+            manifest["stage"] = "ready"
+            store.write_manifest(corpus_id, version, manifest)
+            with _publish_lock:
+                current = store.current_version(corpus_id)
+                if current is None or version > current:
+                    store.publish(corpus_id, version)
+                else:
+                    logger.info("Corpus %s v%s built but not published; v%s is current", corpus_id, version, current)
+            _update_job(job_id, status="ready", stage="ready", error=None)
+            logger.info("Corpus %s v%s ready with %d documents", corpus_id, version, len(documents))
+        except asyncio.CancelledError:
+            _update_job(job_id, status="failed", stage="failed", error="Cancelled")
+            raise
+        except Exception as exc:
+            logger.exception("Build job %s failed", job_id)
+            message = f"{type(exc).__name__}: {exc}"[:300]
+            if store.corpus_dir(corpus_id).exists():
+                try:
+                    manifest = store.load_manifest(corpus_id, version)
+                except Exception:
+                    manifest = CorpusStore.new_manifest(corpus_id, version, job_id, settings.public_snapshot())
+                manifest["status"] = "failed"
+                manifest["stage"] = "failed"
+                manifest["error"] = message
+                try:
+                    store.write_manifest(corpus_id, version, manifest)
+                except Exception:
+                    logger.exception("Could not persist failed manifest for job %s", job_id)
+            _update_job(job_id, status="failed", stage="failed", error=message)
+
+
+async def stream_uploads(files, raw_dir, existing_hashes=None):
+    if not files:
+        raise AppError(400, "no_files", "No files provided")
+    if len(files) > settings.max_files:
+        raise AppError(413, "too_many_files", f"Too many files (max {settings.max_files})")
+    raw_dir = Path(raw_dir)
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    seen_hashes = set(existing_hashes or set())
+    written = []
+    total = 0
+    try:
+        for upload in files:
+            filename = upload.filename or ""
+            if not filename.lower().endswith(".pdf"):
+                raise AppError(400, "invalid_file_type", "Only PDF files are accepted")
+            digest = hashlib.sha256()
+            size = 0
+            prefix = b""
+            tmp_path = raw_dir / f".upload-{uuid.uuid4().hex}.tmp"
+            try:
+                with open(tmp_path, "wb") as handle:
+                    while True:
+                        chunk = await upload.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        if len(prefix) < 5:
+                            prefix += chunk[:5]
+                        size += len(chunk)
+                        if size > settings.max_file_size_bytes:
+                            raise AppError(413, "file_too_large", f"File too large: {filename}")
+                        total += len(chunk)
+                        if total > settings.max_total_bytes:
+                            raise AppError(413, "upload_too_large", "Total upload too large")
+                        digest.update(chunk)
+                        await asyncio.to_thread(handle.write, chunk)
+            except BaseException:
+                tmp_path.unlink(missing_ok=True)
+                raise
+            finally:
+                await upload.close()
+            if not prefix.startswith(b"%PDF-"):
+                tmp_path.unlink(missing_ok=True)
+                raise AppError(400, "invalid_file_type", "Uploaded content is not a PDF")
+            file_hash = digest.hexdigest()
+            if file_hash in seen_hashes:
+                tmp_path.unlink(missing_ok=True)
+                logger.info("Skipped duplicate upload %s", filename)
+                continue
+            seen_hashes.add(file_hash)
+            stem = safe_document_stem(filename)
+            final_path = raw_dir / f"{stem}-{file_hash[:12]}.pdf"
+            os.replace(tmp_path, final_path)
+            written.append(final_path)
+        if not written:
+            raise AppError(400, "no_files", "No new files were stored (all duplicates)")
+        return written, seen_hashes
+    except BaseException:
+        for path in written:
+            path.unlink(missing_ok=True)
+        raise
+
+
+def _copy_previous_raw(corpus_id, from_version, to_raw_dir):
+    source = store.version_dir(corpus_id, from_version) / "raw"
+    target = Path(to_raw_dir)
+    target.mkdir(parents=True, exist_ok=True)
+    hashes = set()
+    if source.exists():
+        for path in sorted(source.glob("*.pdf")):
+            shutil.copy2(path, target / path.name)
+            digest = hashlib.sha256()
+            with open(path, "rb") as handle:
+                for block in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(block)
+            hashes.add(digest.hexdigest())
+    return hashes
+
+
+def _fail_version(job_id, corpus_id, version, exc):
+    message = f"{type(exc).__name__}: {exc}"[:300]
+    if store.corpus_dir(corpus_id).exists():
+        try:
+            manifest = store.load_manifest(corpus_id, version)
+        except Exception:
+            manifest = CorpusStore.new_manifest(corpus_id, version, job_id, settings.public_snapshot())
+        manifest["status"] = "failed"
+        manifest["stage"] = "failed"
+        manifest["error"] = message
+        try:
+            store.write_manifest(corpus_id, version, manifest)
+        except Exception:
+            logger.exception("Could not persist failed manifest for job %s", job_id)
+    _update_job(job_id, status="failed", stage="failed", error=message)
+
+
+def _register_job(job_id, corpus_id, version, file_count=0):
+    record = {"job_id": job_id, "corpus_id": corpus_id, "version": version, "status": "queued", "stage": "queued", "error": None, "created_at": time.time(), "updated_at": time.time(), "files": file_count}
+    with _jobs_lock:
+        _jobs[job_id] = record
+    _update_job(job_id)
+    return record
+
+
+def _schedule_build(job_id, corpus_id, version):
+    task = asyncio.create_task(_run_build_job(job_id, corpus_id, version))
+    _job_tasks[job_id] = task
+    task.add_done_callback(lambda _task, jid=job_id: _job_tasks.pop(jid, None))
+
+
+async def create_corpus(files):
+    async with _version_lock:
+        corpus_id = store.new_corpus_id()
+        version = 1
+        job_id = uuid.uuid4().hex
+        version_dir = store.version_dir(corpus_id, version)
+        (version_dir / "raw").mkdir(parents=True, exist_ok=True)
+        manifest = CorpusStore.new_manifest(corpus_id, version, job_id, settings.public_snapshot())
+        store.write_manifest(corpus_id, version, manifest)
+    _register_job(job_id, corpus_id, version)
+    try:
+        written, _hashes = await stream_uploads(files, version_dir / "raw")
+    except BaseException as exc:
+        _fail_version(job_id, corpus_id, version, exc)
+        raise
+    _update_job(job_id, files=len(written))
+    _schedule_build(job_id, corpus_id, version)
+    return corpus_id, job_id, version
+
+
+async def add_corpus_version(corpus_id, files):
+    try:
+        validate_corpus_id(corpus_id)
+    except ValueError:
+        raise AppError(400, "invalid_corpus", "Invalid corpus id") from None
+    async with _version_lock:
+        current = store.current_version(corpus_id)
+        if current is None:
+            raise AppError(404, "corpus_not_found", "Corpus not found")
+        version = store.next_version(corpus_id)
+        job_id = uuid.uuid4().hex
+        version_dir = store.version_dir(corpus_id, version)
+        (version_dir / "raw").mkdir(parents=True, exist_ok=True)
+        manifest = CorpusStore.new_manifest(corpus_id, version, job_id, settings.public_snapshot())
+        store.write_manifest(corpus_id, version, manifest)
+    _register_job(job_id, corpus_id, version)
+    try:
+        existing = await run_in_threadpool(_copy_previous_raw, corpus_id, current, version_dir / "raw")
+        written, _hashes = await stream_uploads(files, version_dir / "raw", existing)
+    except BaseException as exc:
+        _fail_version(job_id, corpus_id, version, exc)
+        raise
+    _update_job(job_id, files=len(written))
+    _schedule_build(job_id, corpus_id, version)
+    return corpus_id, job_id, version
+
+
+async def get_processor(corpus_id):
+    try:
+        validate_corpus_id(corpus_id)
+    except ValueError:
+        raise AppError(400, "invalid_corpus", "Invalid corpus id") from None
+    version = store.current_version(corpus_id)
+    if version is None:
+        raise AppError(404, "corpus_not_found", "Corpus not found or not ready")
+    key = (corpus_id, version)
+    async with _processor_load_lock:
+        with _processor_lock:
+            cached = _processor_cache.get(key)
+        if cached is not None:
+            return cached, version
+        manifest = await run_in_threadpool(store.load_manifest, corpus_id, version)
+        version_dir = store.version_dir(corpus_id, version)
+        retriever = await run_in_threadpool(
+            VectorRetriever,
+            settings,
+            version_dir / "vector_dbs",
+            version_dir / "chunked",
+            manifest.get("documents", []),
+            llm_client,
+        )
+        processor = QuestionsProcessor(settings, retriever, llm_client)
+        with _processor_lock:
+            _processor_cache[key] = processor
+            while len(_processor_cache) > 4:
+                oldest = next(iter(_processor_cache))
+                del _processor_cache[oldest]
+        return processor, version
+
+
+class QuestionRequest(BaseModel):
+    model_config = {"populate_by_name": True}
+
+    question: str = Field(min_length=1, max_length=100000)
+    schema_: str | None = Field(default=None, alias="schema")
+    corpus_id: str | None = None
+
+
+async def list_corpora_async():
+    return await run_in_threadpool(store.list_corpora)
+
+
+def latest_from(corpora):
+    if not corpora:
+        return None
+    return corpora[-1]["corpus_id"]
+
+
+@app.get("/healthz")
+async def healthz():
+    if settings.api_key:
+        return {"ok": True, "config_loaded": True}
+    corpora = await list_corpora_async()
+    return {"ok": True, "config_loaded": True, "corpora": len(corpora)}
+
+
+@app.get("/readyz")
+async def readyz(request: Request):
+    try:
+        settings.data_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return problem(request, 503, "not_ready", "Data directory is not writable")
+    return {"ready": True, "corpora": len(store.list_corpora())}
+
+
+def _recover_interrupted_jobs():
+    if not store.root.exists():
+        return
+    for corpus_dir in store.root.iterdir():
+        if not corpus_dir.is_dir():
+            continue
+        for version_dir in corpus_dir.iterdir():
+            job_path = version_dir / "job.json"
+            manifest_path = version_dir / "manifest.json"
+            if not manifest_path.exists():
+                continue
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if manifest.get("status") not in ("building", "queued"):
+                continue
+            manifest["status"] = "failed"
+            manifest["stage"] = "failed"
+            manifest["error"] = "InterruptedByRestart: build did not complete before restart"
+            try:
+                manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+                if job_path.exists():
+                    job = json.loads(job_path.read_text(encoding="utf-8"))
+                    job["status"] = "failed"
+                    job["stage"] = "failed"
+                    job["error"] = manifest["error"]
+                    job_path.write_text(json.dumps(job, indent=2), encoding="utf-8")
+            except OSError:
+                logger.exception("Could not mark interrupted job in %s", version_dir)
+
+
+@app.on_event("startup")
+async def startup_recovery():
+    await run_in_threadpool(_recover_interrupted_jobs)
+
+
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request):
-    return templates.TemplateResponse("index.html", {"request": request})
+    return templates.TemplateResponse(request, "index.html")
+
+
+@app.post("/api/v1/corpora", status_code=202)
+async def api_create_corpus(request: Request, files: list[UploadFile] = File(...), _auth=Depends(require_api_key)):
+    check_limits(request, upload_limiter)
+    corpus_id, job_id, version = await create_corpus(files)
+    return {"corpus_id": corpus_id, "job_id": job_id, "version": version, "status": "queued"}
+
+
+@app.post("/api/v1/corpora/{corpus_id}/versions", status_code=202)
+async def api_add_version(corpus_id: str, request: Request, files: list[UploadFile] = File(...), _auth=Depends(require_api_key)):
+    check_limits(request, upload_limiter)
+    corpus_id, job_id, version = await add_corpus_version(corpus_id, files)
+    return {"corpus_id": corpus_id, "job_id": job_id, "version": version, "status": "queued"}
+
+
+@app.get("/api/v1/corpora")
+async def api_list_corpora(request: Request, _auth=Depends(require_api_key)):
+    check_limits(request, ask_limiter)
+    return {"corpora": await list_corpora_async()}
+
+
+@app.get("/api/v1/corpora/{corpus_id}")
+async def api_get_corpus(corpus_id: str, request: Request, _auth=Depends(require_api_key)):
+    check_limits(request, ask_limiter)
+    try:
+        validate_corpus_id(corpus_id)
+    except ValueError:
+        raise AppError(400, "invalid_corpus", "Invalid corpus id") from None
+    try:
+        manifest = await run_in_threadpool(store.load_manifest, corpus_id)
+    except ValueError:
+        raise AppError(404, "corpus_not_found", "Corpus not found or not ready") from None
+    public = {key: value for key, value in manifest.items() if key not in ("settings", "job_id")}
+    return public
+
+
+@app.delete("/api/v1/corpora/{corpus_id}")
+async def api_delete_corpus(corpus_id: str, request: Request, _auth=Depends(require_api_key)):
+    check_limits(request, upload_limiter)
+    try:
+        validate_corpus_id(corpus_id)
+    except ValueError:
+        raise AppError(400, "invalid_corpus", "Invalid corpus id") from None
+    if not store.corpus_dir(corpus_id).exists():
+        raise AppError(404, "corpus_not_found", "Corpus not found")
+    with _jobs_lock:
+        job_ids = [job_id for job_id, record in _jobs.items() if record.get("corpus_id") == corpus_id]
+    for job_id in job_ids:
+        task = _job_tasks.get(job_id)
+        if task is not None and not task.done():
+            task.cancel()
+        with _jobs_lock:
+            _jobs.pop(job_id, None)
+    with _processor_lock:
+        for key in [key for key in _processor_cache if key[0] == corpus_id]:
+            del _processor_cache[key]
+    await run_in_threadpool(store.delete, corpus_id)
+    return {"deleted": True, "corpus_id": corpus_id}
+
+
+@app.get("/api/v1/jobs/{job_id}")
+async def api_get_job(job_id: str, request: Request, _auth=Depends(require_api_key)):
+    check_limits(request, poll_limiter)
+    record = await run_in_threadpool(_find_job, job_id)
+    if record is None:
+        raise AppError(404, "job_not_found", "Job not found")
+    return record
+
+
+@app.post("/api/v1/corpora/{corpus_id}/questions")
+async def api_ask(corpus_id: str, payload: QuestionRequest, request: Request, _auth=Depends(require_api_key)):
+    check_limits(request, ask_limiter)
+    try:
+        processor, version = await get_processor(corpus_id)
+    except (ValueError, OSError) as exc:
+        raise AppError(400, "invalid_corpus", str(exc)) from None
+    except RuntimeError:
+        logger.exception("Corpus loading failed")
+        raise AppError(502, "provider_error", "Corpus loading failed") from None
+    try:
+        result = await run_in_threadpool(processor.process_question, payload.question, payload.schema_ or "auto")
+    except ValueError as exc:
+        raise AppError(400, "invalid_question", str(exc)) from None
+    except RuntimeError:
+        logger.exception("Question processing failed")
+        raise AppError(502, "provider_error", "Model provider failed") from None
+    result["corpus_id"] = corpus_id
+    result["corpus_version"] = version
+    result["request_id"] = request.state.request_id
+    return result
+
+
+@app.post("/api/v1/ask")
+async def api_ask_latest(payload: QuestionRequest, request: Request, _auth=Depends(require_api_key)):
+    corpus_id = payload.corpus_id or latest_from(await list_corpora_async())
+    if corpus_id is None:
+        raise AppError(404, "corpus_not_found", "No corpus available")
+    return await api_ask(corpus_id, payload, request, None)
+
+
+def _html_error(status_code, message):
+    return HTMLResponse(content=f"<div class='error'>{html.escape(message)}</div>", status_code=status_code)
+
 
 @app.post("/upload_pdfs/", response_class=HTMLResponse)
-async def upload_pdfs(files: list[UploadFile] = File(...)):
-    """Upload multiple PDFs, process them, and prepare for question answering."""
-    global retriever, questions_processor
-    logger.debug("Received upload request with %d files", len(files))
-    
-    # Clear previous uploads
-    if upload_dir.exists():
-        for old_file in upload_dir.glob("*.pdf"):
-            old_file.unlink()
-            logger.debug("Removed old file: %s", old_file)
-
-    # Save uploaded PDFs
-    for file in files:
-        if not file.filename.lower().endswith(".pdf"):
-            logger.error("Invalid file type: %s", file.filename)
-            return HTMLResponse(content=f"<div class='error'>File {file.filename} is not a PDF</div>", status_code=400)
-        file_path = upload_dir / file.filename
-        with open(file_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-    
-    # Set dynamic paths for processing
-    pipeline.paths.pdf_reports_dir = upload_dir
-    pipeline.paths.parsed_reports_path = root_path / "parsed_reports"
-    pipeline.paths.merged_reports_path = root_path / "merged_reports"
-    pipeline.paths.documents_dir = root_path / "chunked_reports"
-    pipeline.paths.vector_db_dir = root_path / "vector_dbs"
-    
-    # Clear previous processed data
-    for dir_path in [pipeline.paths.parsed_reports_path, pipeline.paths.merged_reports_path, 
-                     pipeline.paths.documents_dir, pipeline.paths.vector_db_dir]:
-        if dir_path.exists():
-            shutil.rmtree(dir_path)
-        dir_path.mkdir(exist_ok=True)
-    
-    # Process PDFs
+async def upload_pdfs(request: Request, files: list[UploadFile] = File(...), _auth=Depends(require_api_key)):
+    check_browser_origin(request)
+    check_limits(request, upload_limiter)
     try:
-        pipeline.parse_pdf_reports(parallel=True, chunk_size=2, max_workers=10)
-        pipeline.merge_reports()
-        pipeline.chunk_reports()
-        pipeline.create_vector_dbs()
-        
-        # Initialize components
-        retriever = VectorRetriever(
-            vector_db_dir=pipeline.paths.vector_db_dir,
-            documents_dir=pipeline.paths.documents_dir
-        )
-        questions_processor = QuestionsProcessor(
-            vector_db_dir=pipeline.paths.vector_db_dir,
-            documents_dir=pipeline.paths.documents_dir,
-            top_n_retrieval=10,
-            api_provider="openai",
-            answering_model="gpt-4o-2024-08-06"
-        )
-        return HTMLResponse(content="<div>PDFs uploaded and processed successfully</div>")
-    except Exception as e:
-        logger.exception("Error uploading PDFs: %s", str(e))
-        return HTMLResponse(content=f"<div class='error'>Error uploading PDFs: {str(e)}</div>", status_code=500)
+        corpus_id, job_id, version = await create_corpus(files)
+    except AppError as exc:
+        return _html_error(exc.status_code, exc.message)
+    return HTMLResponse(
+        content=f"<div data-corpus-id=\"{html.escape(corpus_id)}\" data-job-id=\"{html.escape(job_id)}\">Processing started</div>"
+    )
+
 
 @app.post("/ask_question/", response_class=HTMLResponse)
 async def ask_question(
+    request: Request,
     question: str = Form(...),
-    schema: str = Form("comparative")
+    schema: str = Form("auto"),
+    corpus_id: str = Form(""),
+    _auth=Depends(require_api_key),
 ):
-    """Ask a question about the processed PDFs and return the answer."""
-    logger.debug("Received question: %s (schema: %s)", question, schema)
-    
-    if retriever is None or questions_processor is None:
-        logger.error("No PDFs processed yet")
-        return HTMLResponse(
-            content="<div class='error'>No PDFs have been uploaded and processed yet</div>",
-            status_code=400
-        )
-    
+    check_browser_origin(request)
+    check_limits(request, ask_limiter)
+    target = corpus_id.strip() or latest_from(await list_corpora_async())
+    if target is None:
+        return _html_error(400, "No PDFs have been uploaded and processed yet")
     try:
-        answer_dict = questions_processor.process_question(question=question, schema=schema)
-        return HTMLResponse(content=f"<div>{answer_dict['final_answer']}</div>")
-    except ValueError as e:
-        return HTMLResponse(content=f"<div class='error'>{str(e)}</div>", status_code=400)
-    except Exception as e:
-        logger.exception("Error processing question: %s", str(e))
-        return HTMLResponse(content="<div class='error'>Internal server error</div>", status_code=500)
+        processor, _version = await get_processor(target)
+    except AppError as exc:
+        return _html_error(exc.status_code, exc.message)
+    except (ValueError, RuntimeError, OSError):
+        logger.exception("Corpus loading failed for legacy ask")
+        return _html_error(502, "Corpus loading failed")
+    try:
+        result = await run_in_threadpool(processor.process_question, question, schema or "auto")
+    except ValueError as exc:
+        return _html_error(400, str(exc))
+    except RuntimeError:
+        logger.exception("Legacy question processing failed")
+        return _html_error(502, "Model provider failed")
+    final = result.get("final_answer", "N/A")
+    if isinstance(final, list):
+        final_text = ", ".join(str(item) for item in final)
+    elif isinstance(final, bool):
+        final_text = "Yes" if final else "No"
+    else:
+        final_text = str(final)
+    citations_html = "".join(
+        f"<li>{html.escape(str(c.get('filename') or c.get('document_id')))} p.{html.escape(str(c.get('page')))}: {html.escape(str(c.get('quote', ''))[:300])}</li>"
+        for c in result.get("citations", [])
+    )
+    citations_block = f"<ul>{citations_html}</ul>" if citations_html else ""
+    status_text = html.escape(str(result.get("status", "")))
+    return HTMLResponse(content=f"<div><p>{html.escape(final_text)}</p><p><small>{status_text}</small></p>{citations_block}</div>")
 
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+
+    uvicorn.run(app, host=settings.host, port=settings.port, timeout_keep_alive=30)
