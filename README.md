@@ -107,21 +107,26 @@ It reports per schema: answered rate, accuracy (numeric tolerance or list equali
 
 ## Layout
 
-- `app.py` — FastAPI app, corpus/job/question endpoints, streaming uploads, auth and rate limiting
-- `src/config.py` — single validated settings object built from `.env`
-- `src/store.py` — versioned corpus storage with atomic publishing
-- `src/pdf_parsing.py` — Docling PDF conversion to structured JSON
-- `src/parsed_reports_merging.py` — page text preparation with table grouping
-- `src/text_splitter.py` — table-aware, heading-aware chunking
-- `src/ingestion.py` — embedding and FAISS index creation with alignment guarantees
-- `src/retrieval.py` — hybrid dense + BM25 retrieval with rank fusion
-- `src/llm.py` — provider-generic LLM client (chat extraction and embeddings)
-- `src/prompts.py` — extraction instructions per answer kind
-- `src/schemas.py` — evidence-carrying extraction schemas
-- `src/verification.py` — deterministic quote/page/scale/currency/period checks
-- `src/questions_processing.py` — question routing, schema inference, per-company comparison
-- `src/pipeline.py` — parse → merge → chunk → embed orchestration
-- `templates/`, `static/` — web UI (no third-party runtime assets)
+- `app.py` - thin entrypoint that builds the app from settings
+- `src/api/` - FastAPI factory (`app.py`), routes, middleware, job manager (versioned builds, streaming uploads, auth, rate limiting)
+- `src/config.py` - single validated settings object built from `.env`
+- `src/store.py` - versioned corpus storage with atomic publishing
+- `src/parsing/` - parser interface and the Docling PDF adapter
+- `src/pdf_parsing.py` - Docling PDF conversion to structured JSON
+- `src/parsed_reports_merging.py` - page text preparation with table grouping
+- `src/text_splitter.py` - table-aware, heading-aware chunking
+- `src/ingestion.py` - embedding and FAISS index creation with alignment guarantees
+- `src/retrieval/` - retriever protocol, hybrid dense + BM25 retrieval with rank fusion
+- `src/llm.py` - provider-generic LLM client (chat extraction and embeddings)
+- `src/prompts.py` - extraction instructions per answer kind
+- `src/schemas.py` - evidence-carrying extraction schemas
+- `src/verification.py` - deterministic quote/page/scale/currency/period checks
+- `src/questions_processing.py` - question routing, schema inference, per-company comparison
+- `src/pipeline.py` - parse -> merge -> chunk -> embed orchestration
+- `eval/` - golden-set evaluation runner and metrics
+- `tests/` - pytest suite
+- `Dockerfile`, `docker-compose.yml` - container build (uv-based) and compose stack
+- `templates/`, `static/` - web UI (no third-party runtime assets)
 
 ## Data layout
 
