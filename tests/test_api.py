@@ -32,10 +32,13 @@ class FakePipeline:
 
 
 class FakeProcessor:
+    calls = 0
+
     def __init__(self, settings, version_dir, documents, llm):
         self.documents = documents
 
     def process_question(self, question, schema="auto"):
+        type(self).calls += 1
         if question == "boom":
             raise RuntimeError("provider down")
         if question == "bad":
@@ -232,3 +235,19 @@ def test_batch_questions(settings):
         assert statuses == ["answered", "invalid_question", "provider_error", "invalid_question"]
         assert body["results"][0]["final_answer"] == 42
         assert client.post(base, json={"questions": []}).status_code == 422
+
+
+def test_answer_cache_serves_repeats(settings):
+    client, _store = make_client(settings)
+    FakeProcessor.calls = 0
+    with client:
+        created = client.post("/api/v1/corpora", files={"files": ("report.pdf", b"%PDF-1.4 fake", "application/pdf")}).json()
+        wait_for_job(client, created["job_id"])
+        base = f"/api/v1/corpora/{created['corpus_id']}/questions"
+        first = client.post(base, json={"question": "hi"}).json()
+        second = client.post(base, json={"question": "hi"}).json()
+        assert FakeProcessor.calls == 1
+        assert first["final_answer"] == second["final_answer"]
+        assert first["request_id"] != second["request_id"]
+        client.post(base, json={"question": "hi", "schema": "number"})
+        assert FakeProcessor.calls == 2

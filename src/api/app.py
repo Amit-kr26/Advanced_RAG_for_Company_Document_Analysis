@@ -9,7 +9,7 @@ from fastapi.templating import Jinja2Templates
 
 from src.api.jobs import JobManager
 from src.api.middleware import RateLimiters, install, require_api_key_factory
-from src.api.routes import ProcessorCache, RouterDeps, build_router
+from src.api.routes import AnswerCache, ProcessorCache, RouterDeps, build_router
 from src.llm import LLMClient
 from src.pipeline import Pipeline
 from src.retrieval.rerank import LLMReranker
@@ -50,6 +50,7 @@ def create_app(settings, store=None, llm_client=None, pipeline_factory=None, pro
         limiters=limiters,
         templates=Jinja2Templates(directory=str(Path(settings.base_dir) / "templates")),
         require_api_key=require_api_key,
+        answer_cache=AnswerCache(settings.answer_cache_size),
     )
     install(app, settings)
     app.mount("/static", StaticFiles(directory=str(Path(settings.base_dir) / "static")), name="static")

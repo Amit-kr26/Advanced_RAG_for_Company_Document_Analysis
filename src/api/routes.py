@@ -2,6 +2,7 @@ import asyncio
 import html
 import logging
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
@@ -86,6 +87,39 @@ class ProcessorCache:
                 del self.cache[key]
 
 
+class AnswerCache:
+    def __init__(self, max_entries):
+        self.max_entries = max_entries
+        self.entries = OrderedDict()
+        self.lock = threading.Lock()
+
+    def get(self, key):
+        if self.max_entries <= 0:
+            return None
+        with self.lock:
+            value = self.entries.get(key)
+            if value is not None:
+                self.entries.move_to_end(key)
+            return value
+
+    def put(self, key, value):
+        if self.max_entries <= 0:
+            return
+        with self.lock:
+            self.entries[key] = value
+            self.entries.move_to_end(key)
+            while len(self.entries) > self.max_entries:
+                self.entries.popitem(last=False)
+
+    def clear(self, corpus_id=None):
+        with self.lock:
+            if corpus_id is None:
+                self.entries.clear()
+                return
+            for key in [key for key in self.entries if key[0] == corpus_id]:
+                del self.entries[key]
+
+
 @dataclass
 class RouterDeps:
     settings: object
@@ -95,6 +129,7 @@ class RouterDeps:
     limiters: object
     templates: object
     require_api_key: object
+    answer_cache: AnswerCache
 
 
 def html_error(status_code, message):
@@ -220,6 +255,7 @@ def build_router(deps: RouterDeps):
             manifest = None
         async with deps.cache.load_lock:
             deps.cache.evict(corpus_id)
+        deps.answer_cache.clear(corpus_id)
         await run_in_threadpool(store.delete, corpus_id)
         if settings.vector_store == "qdrant" and manifest:
             document_ids = [doc.get("document_id") for doc in manifest.get("documents", []) if doc.get("document_id")]
@@ -254,6 +290,12 @@ def build_router(deps: RouterDeps):
 
     async def ask_corpus(corpus_id: str, payload: QuestionRequest, request: Request):
         processor, version = await load_processor(corpus_id)
+        cache_key = (corpus_id, version, payload.question.strip(), (payload.schema_ or "auto").lower())
+        cached = deps.answer_cache.get(cache_key)
+        if cached is not None:
+            result = dict(cached)
+            result["request_id"] = request.state.request_id
+            return result
         try:
             result = await run_in_threadpool(processor.process_question, payload.question, payload.schema_ or "auto")
         except ValueError as exc:
@@ -264,6 +306,7 @@ def build_router(deps: RouterDeps):
         result["corpus_id"] = corpus_id
         result["corpus_version"] = version
         result["request_id"] = request.state.request_id
+        deps.answer_cache.put(cache_key, result)
         return result
 
     @router.post("/api/v1/corpora/{corpus_id}/questions")

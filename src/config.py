@@ -92,6 +92,8 @@ class Settings:
     reranker: str
     rerank_candidates: int
     agent_max_steps: int
+    parent_expansion: bool
+    answer_cache_size: int
     vector_store: str
     qdrant_url: str
     qdrant_path: str
@@ -175,6 +177,8 @@ class Settings:
             reranker=_env_str("RERANKER", "none").lower(),
             rerank_candidates=_env_int("RERANK_CANDIDATES", 50, minimum=1),
             agent_max_steps=_env_int("AGENT_MAX_STEPS", 3, minimum=1, maximum=8),
+            parent_expansion=_env_str("PARENT_EXPANSION", "false").lower() in ("1", "true", "yes"),
+            answer_cache_size=_env_int("ANSWER_CACHE_SIZE", 128, minimum=0),
             vector_store=_env_str("VECTOR_STORE", "faiss").lower(),
             qdrant_url=_env_str("QDRANT_URL", ""),
             qdrant_path=_env_str("QDRANT_PATH", ""),

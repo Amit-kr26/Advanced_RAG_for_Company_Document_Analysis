@@ -93,6 +93,10 @@ class QuestionsProcessor:
                 f"year={chunk.get('year') or 'unknown'} context={prefix or 'none'}]"
             )
             body = sanitize_chunk_text(chunk.get("text", ""))
+            if self.settings.parent_expansion and hasattr(self.retriever, "neighbors"):
+                extra = [item for item in self.retriever.neighbors(chunk) if item.get("text")]
+                if extra:
+                    body = body + "\n[adjacent same-page text]\n" + "\n".join(sanitize_chunk_text(item.get("text", "")) for item in extra)
             overhead = len(header) + len("\n<<<UNTRUSTED_DOCUMENT>>>\n") + len("\n<<<END_UNTRUSTED>>>")
             available = budget - total - (len(separator) if blocks else 0)
             if available <= overhead:

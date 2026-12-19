@@ -178,6 +178,32 @@ class VectorRetriever:
             )
         return results
 
+    def neighbors(self, chunk, window=1):
+        document_id = chunk.get("document_id")
+        page = chunk.get("page")
+        for entry in self.entries:
+            if entry["document"]["document_id"] != document_id:
+                continue
+            chunks = entry["chunks"]
+            position = None
+            for index, candidate in enumerate(chunks):
+                if candidate.get("id") == chunk.get("chunk_id"):
+                    position = index
+                    break
+            if position is None:
+                return []
+            collected = []
+            for offset in range(-window, window + 1):
+                index = position + offset
+                if offset == 0 or not (0 <= index < len(chunks)):
+                    continue
+                candidate = chunks[index]
+                if candidate.get("page") != page:
+                    continue
+                collected.append(candidate)
+            return collected
+        return []
+
     def _document_for(self, global_index):
         for entry in self.entries:
             if entry["start"] <= global_index < entry["start"] + len(entry["chunks"]):
