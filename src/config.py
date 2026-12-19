@@ -89,12 +89,16 @@ class Settings:
     log_level: str
     tokenizer_encoding: str
     trust_proxy: bool
+    reranker: str
+    rerank_candidates: int
 
     def __post_init__(self):
         if self.chunk_overlap_tokens >= self.chunk_size_tokens:
             raise ValueError("CHUNK_OVERLAP_TOKENS must be smaller than CHUNK_SIZE_TOKENS")
         if self.max_total_mb < self.max_file_size_mb:
             raise ValueError("MAX_TOTAL_MB must be >= MAX_FILE_SIZE_MB")
+        if self.reranker not in ("none", "llm"):
+            raise ValueError(f"RERANKER must be 'none' or 'llm', got {self.reranker!r}")
 
     @property
     def data_dir(self):
@@ -162,4 +166,6 @@ class Settings:
             log_level=log_level,
             tokenizer_encoding=_env_str("TOKENIZER_ENCODING", "o200k_base"),
             trust_proxy=_env_str("TRUST_PROXY", "").lower() in ("1", "true", "yes"),
+            reranker=_env_str("RERANKER", "none").lower(),
+            rerank_candidates=_env_int("RERANK_CANDIDATES", 50, minimum=1),
         )

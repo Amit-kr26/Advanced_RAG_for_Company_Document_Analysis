@@ -12,19 +12,22 @@ from src.api.middleware import RateLimiters, install, require_api_key_factory
 from src.api.routes import ProcessorCache, RouterDeps, build_router
 from src.llm import LLMClient
 from src.pipeline import Pipeline
+from src.retrieval.rerank import LLMReranker
 from src.store import CorpusStore
 
 logger = logging.getLogger(__name__)
 
 
-def create_app(settings, store=None, llm_client=None, pipeline_factory=None, processor_factory=None):
+def create_app(settings, store=None, llm_client=None, pipeline_factory=None, processor_factory=None, reranker=None):
     store = store if store is not None else CorpusStore(settings.data_dir)
     llm_client = llm_client if llm_client is not None else LLMClient(settings)
     pipeline_factory = pipeline_factory if pipeline_factory is not None else (lambda: Pipeline(settings))
+    if reranker is None and settings.reranker == "llm":
+        reranker = LLMReranker(settings, llm_client)
     jobs = JobManager(settings, store, pipeline_factory)
     limiters = RateLimiters(settings)
     require_api_key = require_api_key_factory(settings, limiters)
-    cache = ProcessorCache(settings, store, llm_client, processor_factory)
+    cache = ProcessorCache(settings, store, llm_client, processor_factory, reranker)
 
     @asynccontextmanager
     async def lifespan(_app):

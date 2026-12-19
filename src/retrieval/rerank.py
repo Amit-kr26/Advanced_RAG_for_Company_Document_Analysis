@@ -1,0 +1,54 @@
+from typing import Protocol, runtime_checkable
+
+from pydantic import BaseModel, Field
+
+from src.prompts import sanitize_chunk_text
+
+
+class RankedBlock(BaseModel):
+    block_id: int = Field(description="block_id of the ranked passage, exactly as given")
+    relevance_score: float = Field(ge=0.0, le=1.0, description="Relevance of the passage to the query, from 0 to 1")
+
+
+class BlockRankings(BaseModel):
+    rankings: list[RankedBlock] = Field(description="One entry per given block_id")
+
+
+@runtime_checkable
+class Reranker(Protocol):
+    name: str
+
+    def rerank(self, query: str, chunks: list, top_n: int) -> list: ...
+
+
+class LLMReranker:
+    name = "llm"
+
+    def __init__(self, settings, llm_client, max_block_chars=2000):
+        self.settings = settings
+        self.llm = llm_client
+        self.max_block_chars = max_block_chars
+
+    def rerank(self, query, chunks, top_n):
+        if len(chunks) <= top_n:
+            return chunks
+        blocks = []
+        for index, chunk in enumerate(chunks):
+            text = sanitize_chunk_text(chunk.get("text", ""))[: self.max_block_chars]
+            label = chunk.get("company") or chunk.get("filename") or chunk.get("document_id")
+            blocks.append(f"[block_id={index}] source={label} page={chunk.get('page')}\n{text}")
+        system = (
+            "You rank retrieved passages by how well they answer the query. "
+            "Score every block from 0 (irrelevant) to 1 (directly answers), "
+            "using exactly the block_id values given. Return one entry per block."
+        )
+        user = f"Query: {query}\n\nPassages:\n\n" + "\n\n---\n\n".join(blocks)
+        rankings, _usage = self.llm.extract(system, user, BlockRankings)
+        scores = {}
+        for ranked in rankings.rankings:
+            if 0 <= ranked.block_id < len(chunks) and ranked.block_id not in scores:
+                scores[ranked.block_id] = ranked.relevance_score
+        ranked_indices = sorted(scores, key=lambda index: scores[index], reverse=True)
+        remaining = [index for index in range(len(chunks)) if index not in scores]
+        ordered = [chunks[index] for index in ranked_indices] + [chunks[index] for index in remaining]
+        return ordered[:top_n]

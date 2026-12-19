@@ -18,11 +18,12 @@ logger = logging.getLogger(__name__)
 
 
 class ProcessorCache:
-    def __init__(self, settings, store, llm_client, processor_factory=None):
+    def __init__(self, settings, store, llm_client, processor_factory=None, reranker=None):
         self.settings = settings
         self.store = store
         self.llm_client = llm_client
         self.processor_factory = processor_factory
+        self.reranker = reranker
         self.cache = {}
         self.lock = threading.Lock()
         self.load_lock = asyncio.Lock()
@@ -63,7 +64,7 @@ class ProcessorCache:
                     manifest.get("documents", []),
                     self.llm_client,
                 )
-                processor = QuestionsProcessor(self.settings, retriever, self.llm_client)
+                processor = QuestionsProcessor(self.settings, retriever, self.llm_client, self.reranker)
             with self.lock:
                 self.cache[key] = processor
                 while len(self.cache) > 4:

@@ -36,6 +36,8 @@ The LLM layer is provider-generic and configured entirely through `.env`. Any Op
 | `LLM_EMBEDDING_DIMENSIONS` | provider native | Truncated embedding size, if supported |
 | `LLM_TIMEOUT_S` | `60` | Per-call timeout |
 | `MIN_SIMILARITY` | `0.10` | Minimum cosine similarity for evidence |
+| `RERANKER` | `none` | `llm` reorders over-retrieved candidates with a listwise LLM ranking before answering |
+| `RERANK_CANDIDATES` | `50` | Candidate pool size fed to the reranker |
 | `MAX_CONTEXT_CHARS` | `24000` | Context budget per question |
 | `CHUNK_SIZE_TOKENS` / `CHUNK_OVERLAP_TOKENS` | `300` / `50` | Chunking |
 | `PARSE_WORKERS` / `PARSE_BATCH_SIZE` | `4` / `2` | PDF parsing parallelism |

@@ -1,7 +1,7 @@
 import re
 
 from src.llm import LLMClient
-from src.prompts import build_messages
+from src.prompts import build_messages, sanitize_chunk_text
 from src.schemas import BooleanExtraction, NameExtraction, NamesExtraction, NumberExtraction
 from src.verification import _period_years, normalize_currency, parse_decimal, question_slots, verify_extraction
 
@@ -61,18 +61,19 @@ def _normalize_label(value):
     return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
 
 
-def sanitize_chunk_text(text):
-    cleaned = str(text or "")
-    cleaned = cleaned.replace("<<<END_UNTRUSTED>>>", "").replace("<<<UNTRUSTED_DOCUMENT>>>", "")
-    cleaned = cleaned.replace('"""', '" "')
-    return cleaned
-
-
 class QuestionsProcessor:
-    def __init__(self, settings, retriever, llm_client=None):
+    def __init__(self, settings, retriever, llm_client=None, reranker=None):
         self.settings = settings
         self.retriever = retriever
         self.llm = llm_client if llm_client is not None else LLMClient(settings)
+        self.reranker = reranker
+
+    def _retrieve(self, question, top_n, document_ids=None):
+        candidates = max(top_n, self.settings.rerank_candidates) if self.reranker is not None else top_n
+        chunks = self.retriever.retrieve(question, top_n=candidates, document_ids=document_ids)
+        if self.reranker is not None:
+            chunks = self.reranker.rerank(question, chunks, top_n)
+        return chunks
 
     def _format_context(self, chunks):
         blocks = []
@@ -151,7 +152,7 @@ class QuestionsProcessor:
 
     def _single(self, question, kind):
         try:
-            chunks = self.retriever.retrieve(question, top_n=10)
+            chunks = self._retrieve(question, 10)
         except Exception as exc:
             raise RuntimeError("Retrieval failed") from exc
         retrieval_meta = self._retrieval_meta(chunks)
@@ -313,7 +314,7 @@ class QuestionsProcessor:
                 entries.append(entry)
                 continue
             try:
-                chunks = self.retriever.retrieve(question, top_n=5, document_ids=[doc["document_id"] for doc in documents])
+                chunks = self._retrieve(question, 5, document_ids=[doc["document_id"] for doc in documents])
             except Exception as exc:
                 raise RuntimeError("Retrieval failed") from exc
             retrieval_meta.extend(self._retrieval_meta(chunks))
