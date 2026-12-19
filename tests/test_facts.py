@@ -1,0 +1,171 @@
+import json
+import sqlite3
+
+import pytest
+
+from src.facts import build_facts, table_rows
+from src.questions_processing import QuestionsProcessor
+
+
+def make_table(rows, table_id=0, page=12):
+    return {
+        "table_id": table_id,
+        "page": page,
+        "markdown": "| ... |",
+        "json": {"data": {"grid": [[{"text": cell} for cell in row] for row in rows]}},
+    }
+
+
+def write_report(directory, document_id, tables, filename="Acme_2023.pdf"):
+    directory.mkdir(parents=True, exist_ok=True)
+    report = {"metainfo": {"source_filename": filename}, "content": {"pages": []}, "tables": tables}
+    (directory / f"{document_id}.json").write_text(json.dumps(report))
+
+
+def test_table_rows_extracts_label_value_pairs():
+    table = make_table(
+        [
+            ["Item", "2022", "2023"],
+            ["Total assets", "100", "200"],
+            ["Revenue", "50", "60"],
+            ["", "", ""],
+        ]
+    )
+    rows = table_rows(table)
+    assert ("Total assets", "2022", "100", "100") in rows
+    assert ("Revenue", "2023", "60", "60") in rows
+    assert all(label for label, _col, _raw, _num in rows)
+
+
+def test_table_rows_skips_tables_without_data():
+    assert table_rows(make_table([["Item", "2022"]])) == []
+
+
+def test_build_facts_writes_rows(tmp_path):
+    parsed_dir = tmp_path / "parsed"
+    write_report(parsed_dir, "doc1", [make_table([["Item", "2022"], ["Total assets", "100"]])])
+    documents = [{"document_id": "doc1", "company": "Acme", "year": 2023, "filename": "Acme_2023.pdf"}]
+    db_path = tmp_path / "facts.db"
+    count = build_facts(parsed_dir, documents, db_path)
+    assert count == 1
+    connection = sqlite3.connect(db_path)
+    try:
+        row = connection.execute("SELECT company, doc_year, page, row_label, col_label, value_num FROM facts").fetchone()
+    finally:
+        connection.close()
+    assert row == ("Acme", 2023, 12, "Total assets", "2022", "100")
+
+
+class FakeRetriever:
+    documents = [{"document_id": "doc1", "filename": "Acme_2023.pdf", "company": "Acme", "year": 2023}]
+
+    def __init__(self):
+        self.calls = 0
+
+    def retrieve(self, query, top_n=10, document_ids=None, candidate_n=50):
+        self.calls += 1
+        return [
+            {
+                "text": "Acme total assets were 100 in 2022.",
+                "page": 12,
+                "chunk_id": "doc1-c0",
+                "document_id": "doc1",
+                "filename": "Acme_2023.pdf",
+                "company": "Acme",
+                "year": 2023,
+                "distance": 0.9,
+                "bm25_score": 20.0,
+                "score": 0.5,
+            }
+        ]
+
+
+class FakeLLM:
+    def __init__(self):
+        self.calls = 0
+
+    def extract(self, system, user, response_model):
+        self.calls += 1
+        from src.schemas import NumberExtraction
+
+        extraction = NumberExtraction(
+            status="answered",
+            document_id="doc1",
+            chunk_id="doc1-c0",
+            page=12,
+            quote="Acme total assets were 100 in 2022.",
+            reasoning_summary="found",
+            company="Acme",
+            metric="total assets",
+            value_raw="100",
+            value_normalized="100",
+            scale=None,
+            currency=None,
+            fiscal_period="FY2022",
+            final_answer=100,
+        )
+        return extraction, {}
+
+
+@pytest.fixture
+def facts_db(tmp_path):
+    parsed_dir = tmp_path / "parsed"
+    write_report(parsed_dir, "doc1", [make_table([["Item", "2022"], ["Total assets", "100"]])])
+    documents = [{"document_id": "doc1", "company": "Acme", "year": 2023, "filename": "Acme_2023.pdf"}]
+    db_path = tmp_path / "facts.db"
+    build_facts(parsed_dir, documents, db_path)
+    return db_path
+
+
+def make_processor(settings, facts_db):
+    retriever = FakeRetriever()
+    llm = FakeLLM()
+    processor = QuestionsProcessor(settings, retriever, llm, facts_db=facts_db)
+    return processor, retriever, llm
+
+
+def test_facts_path_answers_without_llm(settings, facts_db):
+    processor, retriever, llm = make_processor(settings, facts_db)
+    result = processor.process_question("What were Acme total assets in 2022?", "number")
+    assert result["status"] == "answered"
+    assert result["final_answer"] == 100
+    assert result["path"] == "facts_sql"
+    assert result["citations"][0]["page"] == 12
+    assert retriever.calls == 0
+    assert llm.calls == 0
+
+
+def test_facts_path_falls_back_on_year_mismatch(settings, facts_db):
+    processor, retriever, llm = make_processor(settings, facts_db)
+    result = processor.process_question("What were Acme total assets in 2019?", "number")
+    assert result.get("path") != "facts_sql"
+    assert retriever.calls == 1
+    assert llm.calls == 1
+
+
+def test_facts_path_requires_metric_match(settings, facts_db):
+    processor, _retriever, _llm = make_processor(settings, facts_db)
+    assert processor._facts_lookup("What was the dividend per share in 2022?") is None
+
+
+def test_facts_path_requires_unambiguous_value(settings, tmp_path):
+    parsed_dir = tmp_path / "parsed"
+    write_report(
+        parsed_dir,
+        "doc1",
+        [make_table([["Item", "2022", "2022"], ["Total assets", "100", "110"]])],
+    )
+    documents = [{"document_id": "doc1", "company": "Acme", "year": 2023, "filename": "Acme_2023.pdf"}]
+    db_path = tmp_path / "facts.db"
+    build_facts(parsed_dir, documents, db_path)
+    processor, _retriever, _llm = make_processor(settings, db_path)
+    assert processor._facts_lookup("What were Acme total assets in 2022?") is None
+
+
+def test_no_facts_db_means_rag_path(settings):
+    retriever = FakeRetriever()
+    llm = FakeLLM()
+    processor = QuestionsProcessor(settings, retriever, llm)
+    result = processor.process_question("What were Acme total assets in 2022?", "number")
+    assert result.get("path") != "facts_sql"
+    assert llm.calls == 1

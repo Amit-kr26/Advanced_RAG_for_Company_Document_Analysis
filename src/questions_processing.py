@@ -1,4 +1,6 @@
 import re
+import sqlite3
+from pathlib import Path
 
 from src.llm import LLMClient
 from src.prompts import build_messages, sanitize_chunk_text
@@ -62,11 +64,12 @@ def _normalize_label(value):
 
 
 class QuestionsProcessor:
-    def __init__(self, settings, retriever, llm_client=None, reranker=None):
+    def __init__(self, settings, retriever, llm_client=None, reranker=None, facts_db=None):
         self.settings = settings
         self.retriever = retriever
         self.llm = llm_client if llm_client is not None else LLMClient(settings)
         self.reranker = reranker
+        self.facts_db = facts_db
 
     def _retrieve(self, question, top_n, document_ids=None):
         candidates = max(top_n, self.settings.rerank_candidates) if self.reranker is not None else top_n
@@ -150,7 +153,81 @@ class QuestionsProcessor:
             return int(normalized)
         return float(normalized)
 
+    def _facts_lookup(self, question):
+        if not self.facts_db or not Path(self.facts_db).exists():
+            return None
+        lowered = _normalize_label(question)
+        question_tokens = set(lowered.split())
+        years = question_slots(question)["years"]
+        documents = self.retriever.documents
+        named_ids = {doc["document_id"] for doc in documents if _normalize_label(doc.get("company")) and _normalize_label(doc["company"]) in lowered}
+        connection = sqlite3.connect(f"file:{self.facts_db}?mode=ro", uri=True)
+        connection.row_factory = sqlite3.Row
+        try:
+            rows = connection.execute(
+                "SELECT document_id, company, doc_year, page, table_id, row_label, col_label, value_raw, value_num FROM facts"
+            ).fetchall()
+        finally:
+            connection.close()
+        candidates = []
+        for row in rows:
+            if named_ids and row["document_id"] not in named_ids:
+                continue
+            row_tokens = set(_normalize_label(row["row_label"]).split())
+            if not row_tokens:
+                continue
+            coverage = len(row_tokens & question_tokens) / len(row_tokens)
+            if coverage < 0.8:
+                continue
+            col_tokens = set(_normalize_label(row["col_label"]).split())
+            col_coverage = len(col_tokens & question_tokens) / len(col_tokens) if col_tokens else 0.0
+            if years:
+                row_years = set(re.findall(r"(?:19|20)\d{2}", f"{row['col_label'] or ''} {row['doc_year'] or ''}"))
+                if not (row_years & years):
+                    continue
+            candidates.append((coverage, col_coverage, len(row_tokens), row))
+        if not candidates:
+            return None
+        best_key = max((coverage, col_coverage, length) for coverage, col_coverage, length, _row in candidates)
+        best = [row for coverage, col_coverage, length, row in candidates if (coverage, col_coverage, length) == best_key]
+        values = {(row["value_num"], row["document_id"], row["page"]) for row in best}
+        distinct_values = {value for value, _document, _page in values}
+        if len(distinct_values) != 1:
+            return None
+        row = best[0]
+        value = parse_decimal(row["value_num"])
+        if value is None:
+            return None
+        final = int(value) if value == value.to_integral_value() else float(value)
+        document = next((doc for doc in documents if doc["document_id"] == row["document_id"]), {})
+        return {
+            "status": "answered",
+            "schema": "number",
+            "final_answer": final,
+            "reasoning_summary": f"Deterministic table lookup: {row['row_label']} {row['col_label'] or ''} = {row['value_raw']}.",
+            "citations": [
+                {
+                    "document_id": row["document_id"],
+                    "filename": document.get("filename"),
+                    "company": row["company"],
+                    "page": row["page"],
+                    "chunk_id": f"facts-{row['table_id']}",
+                    "quote": f"{row['row_label']} {row['col_label'] or ''}: {row['value_raw']}",
+                    "score": None,
+                }
+            ],
+            "verification": {"passed": True, "issues": []},
+            "usage": {},
+            "comparative": None,
+            "retrieval": [],
+            "path": "facts_sql",
+        }
+
     def _single(self, question, kind):
+        if kind == "number":
+            fact_answer = self._facts_lookup(question)
+            if fact_answer is not None:
+                return fact_answer
         try:
             chunks = self._retrieve(question, 10)
         except Exception as exc:

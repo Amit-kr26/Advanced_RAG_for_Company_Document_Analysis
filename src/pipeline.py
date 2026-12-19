@@ -6,6 +6,7 @@ from pathlib import Path
 
 import faiss
 
+from src.facts import build_facts
 from src.ingestion import VectorDBIngestor
 from src.parsed_reports_merging import PageTextPreparation
 from src.parsing.pdf import PdfParser
@@ -118,6 +119,10 @@ class Pipeline:
                     "pages": metainfo.get("pages_amount"),
                 }
             )
+        facts_path = version_dir / "facts.db"
+        facts_count = build_facts(parsed_dir, documents, facts_path)
+        if facts_count < 0:
+            raise RuntimeError("Fact extraction failed")
         report("embedding")
         logger.info("Embedding %d chunked reports", len(documents))
         written = VectorDBIngestor(self.settings).process_reports(chunked_dir, vector_dir, documents)

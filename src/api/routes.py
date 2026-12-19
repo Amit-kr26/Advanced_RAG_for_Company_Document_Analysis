@@ -65,7 +65,14 @@ class ProcessorCache:
                     manifest.get("documents", []),
                     self.llm_client,
                 )
-                processor = QuestionsProcessor(self.settings, retriever, self.llm_client, self.reranker)
+                facts_db = version_dir / "facts.db"
+                processor = QuestionsProcessor(
+                    self.settings,
+                    retriever,
+                    self.llm_client,
+                    self.reranker,
+                    facts_db=facts_db if facts_db.exists() else None,
+                )
             with self.lock:
                 self.cache[key] = processor
                 while len(self.cache) > 4:
