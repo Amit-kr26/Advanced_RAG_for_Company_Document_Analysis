@@ -176,7 +176,7 @@ async function pollJob(jobId, corpusId) {
 
 async function submitFiles(targetUrl, button) {
   if (!selectedFiles.length) {
-    setStatus(elements.jobStatus, "Select at least one PDF first.", true);
+    setStatus(elements.jobStatus, "Select at least one document first.", true);
     elements.fileInput.focus();
     return;
   }
@@ -393,11 +393,12 @@ function init() {
     event.preventDefault();
     elements.dropzone.classList.remove("dragging");
     const dropped = event.dataTransfer ? Array.from(event.dataTransfer.files || []) : [];
-    const pdfs = dropped.filter((file) => file.name.toLowerCase().endsWith(".pdf"));
-    if (pdfs.length !== dropped.length) {
-      setStatus(elements.jobStatus, "Only PDF files are accepted; non-PDF files were ignored.", true);
+    const allowed = [".pdf", ".csv", ".docx", ".html", ".htm"];
+    const accepted = dropped.filter((file) => allowed.some((ext) => file.name.toLowerCase().endsWith(ext)));
+    if (accepted.length !== dropped.length) {
+      setStatus(elements.jobStatus, "Only PDF, CSV, DOCX and HTML files are accepted; others were ignored.", true);
     }
-    setSelectedFiles(pdfs);
+    setSelectedFiles(accepted);
   });
   elements.dropzone.addEventListener("keydown", (event) => {
     if (event.key === "Enter" || event.key === " ") {

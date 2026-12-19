@@ -7,7 +7,8 @@ from pathlib import Path
 from src.facts import build_facts
 from src.ingestion import VectorDBIngestor
 from src.parsed_reports_merging import PageTextPreparation
-from src.parsing.pdf import PdfParser
+from src.parsing.csv_tables import CsvTableParser
+from src.parsing.docling_generic import DoclingParser
 from src.retrieval.index_store import make_index_store
 from src.pdf_parsing import _file_sha256
 from src.text_splitter import TextSplitter
@@ -37,13 +38,18 @@ def display_filename(filename):
     return re.sub(r"-[0-9a-f]{12}(?:-[0-9a-f]{12})?\.pdf$", ".pdf", str(filename), flags=re.IGNORECASE)
 
 
+DOCLING_EXTENSIONS = (".pdf", ".docx", ".html", ".htm")
+CSV_EXTENSIONS = (".csv",)
+
+
 class Pipeline:
-    def __init__(self, settings):
+    def __init__(self, settings, llm_client=None):
         self.settings = settings
+        self.llm_client = llm_client
 
     @staticmethod
-    def _pdf_files(raw_dir):
-        return sorted(path for path in Path(raw_dir).iterdir() if path.is_file() and path.suffix.lower() == ".pdf")
+    def _source_files(raw_dir):
+        return sorted(path for path in Path(raw_dir).iterdir() if path.is_file())
 
     @staticmethod
     def _json_files(directory):
@@ -60,30 +66,37 @@ class Pipeline:
         chunked_dir = version_dir / "chunked"
         vector_dir = version_dir / "vector_dbs"
         raw_dir.mkdir(parents=True, exist_ok=True)
-        pdf_files = self._pdf_files(raw_dir)
-        if not pdf_files:
-            raise ValueError(f"No PDF files found in {raw_dir}")
+        source_files = self._source_files(raw_dir)
+        if not source_files:
+            raise ValueError(f"No files found in {raw_dir}")
         seen_hashes = {}
-        unique_pdf_files = []
-        for pdf_file in pdf_files:
-            digest = _file_sha256(pdf_file)
+        unique_files = []
+        for source_file in source_files:
+            digest = _file_sha256(source_file)
             if digest in seen_hashes:
-                logger.warning("Skipping duplicate PDF %s (identical to %s)", pdf_file.name, seen_hashes[digest])
+                logger.warning("Skipping duplicate file %s (identical to %s)", source_file.name, seen_hashes[digest])
                 continue
-            seen_hashes[digest] = pdf_file.name
-            unique_pdf_files.append(pdf_file)
-        pdf_files = unique_pdf_files
+            seen_hashes[digest] = source_file.name
+            unique_files.append(source_file)
+        source_files = unique_files
+        docling_files = [path for path in source_files if path.suffix.lower() in DOCLING_EXTENSIONS]
+        csv_files = [path for path in source_files if path.suffix.lower() in CSV_EXTENSIONS]
+        unsupported = [path.name for path in source_files if path not in docling_files and path not in csv_files]
+        if unsupported:
+            raise ValueError(f"Unsupported file types: {unsupported}")
         for directory in (parsed_dir, merged_dir, chunked_dir, vector_dir):
             if directory.exists():
                 shutil.rmtree(directory)
             directory.mkdir(parents=True, exist_ok=True)
         report("parsing")
-        logger.info("Parsing %d PDFs", len(pdf_files))
-        parser = PdfParser(workers=self.settings.parse_workers, batch_size=self.settings.parse_batch_size)
-        parser.parse(pdf_files, parsed_dir)
+        logger.info("Parsing %d documents (%d docling, %d csv)", len(source_files), len(docling_files), len(csv_files))
+        if docling_files:
+            DoclingParser(workers=self.settings.parse_workers, batch_size=self.settings.parse_batch_size).parse(docling_files, parsed_dir)
+        if csv_files:
+            CsvTableParser().parse(csv_files, parsed_dir)
         parsed_files = self._json_files(parsed_dir)
-        if len(parsed_files) != len(pdf_files):
-            raise RuntimeError(f"Parsed {len(parsed_files)} of {len(pdf_files)} PDFs")
+        if len(parsed_files) != len(source_files):
+            raise RuntimeError(f"Parsed {len(parsed_files)} of {len(source_files)} files")
         report("merging")
         logger.info("Merging %d parsed reports", len(parsed_files))
         PageTextPreparation().process_reports(reports_dir=parsed_dir, output_dir=merged_dir)
@@ -104,8 +117,8 @@ class Pipeline:
         documents = []
         for chunked_file in chunked_files:
             with open(chunked_file, "r", encoding="utf-8") as handle:
-                report = json.load(handle)
-            metainfo = report.get("metainfo") or {}
+                report_data = json.load(handle)
+            metainfo = report_data.get("metainfo") or {}
             filename = display_filename(metainfo.get("source_filename") or chunked_file.name)
             company, year = derive_company_year(filename)
             documents.append(
@@ -122,8 +135,8 @@ class Pipeline:
         build_facts(parsed_dir, documents, facts_path)
         report("embedding")
         logger.info("Embedding %d chunked reports", len(documents))
-        written = VectorDBIngestor(self.settings).process_reports(chunked_dir, vector_dir, documents)
-        indexed_ids = {path.stem for path in written}
+        written = VectorDBIngestor(self.settings, llm_client=self.llm_client).process_reports(chunked_dir, vector_dir, documents)
+        indexed_ids = set(written)
         indexed_documents = [doc for doc in documents if doc["document_id"] in indexed_ids]
         if not indexed_documents:
             raise RuntimeError("No documents could be indexed (all reports produced no chunks)")

@@ -20,9 +20,9 @@
 <select id="corpus-select"></select>
 <p id="corpus-list" class="hint">No corpora yet. Upload PDFs to create one.</p>
 <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose PDF files">
-<label for="file-input">Choose PDF files or drag and drop them here</label>
-<input id="file-input" type="file" accept=".pdf" multiple required>
-<p class="hint">PDF only. Limits are enforced by the server.</p>
+<label for="file-input">Choose documents or drag and drop them here</label>
+<input id="file-input" type="file" accept=".pdf,.csv,.docx,.html,.htm" multiple required>
+<p class="hint">PDF, CSV, DOCX or HTML. Limits are enforced by the server.</p>
 </div>
 <ul id="file-list" class="file-list"></ul>
 <button id="upload-btn" type="button">Upload and process</button>

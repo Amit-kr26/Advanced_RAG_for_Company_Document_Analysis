@@ -1,6 +1,6 @@
 # Advanced RAG for Company Document Analysis
 
-Upload annual-report PDFs, build a searchable corpus, and ask questions that are answered only from retrieved evidence — with citations, verification, and deterministic comparisons.
+Upload annual-report PDFs (or CSV/DOCX/HTML), build a searchable corpus, and ask questions that are answered only from retrieved evidence — with citations, verification, and deterministic comparisons.
 
 ## How it works
 
@@ -82,7 +82,7 @@ The LLM layer is provider-generic and configured entirely through `.env`. Any Op
 | `CHUNK_SIZE_TOKENS` / `CHUNK_OVERLAP_TOKENS` | `300` / `50` | Chunking |
 | `PARSE_WORKERS` / `PARSE_BATCH_SIZE` | `4` / `2` | PDF parsing parallelism |
 | `LOG_LEVEL` | `INFO` | Logging verbosity |
-| `MAX_FILES` / `MAX_FILE_SIZE_MB` / `MAX_TOTAL_MB` | `10` / `20` / `100` | Upload limits, enforced while streaming |
+| `MAX_FILES` / `MAX_FILE_SIZE_MB` / `MAX_TOTAL_MB` | `10` / `20` / `100` | Upload limits, enforced while streaming (PDF, CSV, DOCX, HTML) |
 | `MAX_QUESTION_CHARS` | `4000` | Question length limit |
 | `RATE_LIMIT_PER_MINUTE` | `60` | Per-client budget: questions get this rate, uploads one sixth of it, job polling five times it |
 | `TOKENIZER_ENCODING` | `o200k_base` | Tokenizer used to measure chunk sizes |
@@ -154,7 +154,7 @@ It reports per schema: answered rate, accuracy (numeric tolerance or list equali
 - `src/api/` - FastAPI factory (`app.py`), routes, middleware, job manager (versioned builds, streaming uploads, auth, rate limiting)
 - `src/config.py` - single validated settings object built from `.env`
 - `src/store.py` - versioned corpus storage with atomic publishing
-- `src/parsing/` - parser interface and the Docling PDF adapter
+- `src/parsing/` - parser interface, Docling adapter (PDF/DOCX/HTML) and CSV table adapter
 - `src/pdf_parsing.py` - Docling conversion internals used by the parser adapter
 - `src/parsed_reports_merging.py` - page text preparation with table grouping
 - `src/text_splitter.py` - table-aware, heading-aware chunking

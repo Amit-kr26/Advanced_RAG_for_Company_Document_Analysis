@@ -251,3 +251,13 @@ def test_answer_cache_serves_repeats(settings):
         assert first["request_id"] != second["request_id"]
         client.post(base, json={"question": "hi", "schema": "number"})
         assert FakeProcessor.calls == 2
+
+
+def test_upload_accepts_csv_and_rejects_unknown(settings):
+    client, _store = make_client(settings)
+    with client:
+        accepted = client.post("/api/v1/corpora", files={"files": ("data.csv", b"Item,2022\nAssets,1\n", "text/csv")})
+        assert accepted.status_code == 202, accepted.text
+        rejected = client.post("/api/v1/corpora", files={"files": ("notes.txt", b"hello", "text/plain")})
+        assert rejected.status_code == 400
+        assert rejected.json()["error"]["code"] == "invalid_file_type"

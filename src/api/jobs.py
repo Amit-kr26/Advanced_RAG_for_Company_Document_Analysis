@@ -189,8 +189,9 @@ class JobManager:
         try:
             for upload in files:
                 filename = upload.filename or ""
-                if not filename.lower().endswith(".pdf"):
-                    raise AppError(400, "invalid_file_type", "Only PDF files are accepted")
+                suffix = Path(filename).suffix.lower()
+                if suffix not in (".pdf", ".csv", ".docx", ".html", ".htm"):
+                    raise AppError(400, "invalid_file_type", "Only PDF, CSV, DOCX and HTML files are accepted")
                 digest = hashlib.sha256()
                 size = 0
                 prefix = b""
@@ -216,9 +217,12 @@ class JobManager:
                     raise
                 finally:
                     await upload.close()
-                if not prefix.startswith(b"%PDF-"):
+                if suffix == ".pdf" and not prefix.startswith(b"%PDF-"):
                     tmp_path.unlink(missing_ok=True)
                     raise AppError(400, "invalid_file_type", "Uploaded content is not a PDF")
+                if suffix == ".docx" and not prefix.startswith(b"PK"):
+                    tmp_path.unlink(missing_ok=True)
+                    raise AppError(400, "invalid_file_type", "Uploaded content is not a DOCX file")
                 file_hash = digest.hexdigest()
                 if file_hash in seen_hashes:
                     tmp_path.unlink(missing_ok=True)
