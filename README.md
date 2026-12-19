@@ -19,8 +19,11 @@ Requires Python 3.11 or 3.12 (pinned dependencies do not yet support newer versi
 
 ```bash
 cp .env.example .env
-pip install -r requirements.txt
+uv sync --no-group dev   # uv.lock is the canonical dependency set
+# or: pip install -r requirements.txt
 ```
+
+Docker: `docker compose up --build` (mounts `./data` for corpus storage).
 
 The LLM layer is provider-generic and configured entirely through `.env`. Any OpenAI-compatible endpoint works (OpenAI, a Gemini OpenAI-compatible endpoint, a local server such as Ollama or vLLM) by setting `LLM_BASE_URL`. Models are never hardcoded in call paths: `LLM_CHAT_MODEL` and `LLM_EMBEDDING_MODEL` select them. Legacy names (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `ANSWERING_MODEL`, `EXTRACT_MODEL`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, `OPENAI_TIMEOUT_S`) are accepted as fallbacks. Settings are loaded from `.env` in the project root automatically.
 
