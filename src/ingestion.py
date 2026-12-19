@@ -3,10 +3,10 @@ import logging
 import os
 from pathlib import Path
 
-import faiss
 import numpy as np
 
 from src.llm import LLMClient
+from src.retrieval.index_store import make_index_writer
 
 logger = logging.getLogger(__name__)
 
@@ -19,9 +19,10 @@ def safe_document_stem(value):
 
 
 class VectorDBIngestor:
-    def __init__(self, settings, llm_client=None):
+    def __init__(self, settings, llm_client=None, index_writer=None):
         self.settings = settings
         self.llm = llm_client if llm_client is not None else LLMClient(settings)
+        self.index_writer = index_writer
 
     def _embed_chunks(self, chunks, document_meta):
         embed_texts = []
@@ -78,12 +79,8 @@ class VectorDBIngestor:
                 raise RuntimeError("Embeddings must be a 2D array aligned with chunks for " + report_path.name)
             if not np.isfinite(array).all():
                 raise RuntimeError("Embeddings contain non-finite values for " + report_path.name)
-            norms = np.linalg.norm(array, axis=1)
-            if (norms <= 0).any():
+            if (np.linalg.norm(array, axis=1) <= 0).any():
                 raise RuntimeError("Embeddings contain zero vectors for " + report_path.name)
-            faiss.normalize_L2(array)
-            index = faiss.IndexFlatIP(array.shape[1])
-            index.add(array)
             ids_manifest = {
                 "document_id": document_id,
                 "chunk_ids": chunk_ids,
@@ -96,10 +93,8 @@ class VectorDBIngestor:
             with open(ids_tmp, "w", encoding="utf-8") as handle:
                 json.dump(ids_manifest, handle, indent=2, ensure_ascii=False)
             os.replace(ids_tmp, ids_final)
-            faiss_tmp = vector_dir / f".{document_id}.faiss.tmp"
-            faiss_final = vector_dir / f"{document_id}.faiss"
-            faiss.write_index(index, str(faiss_tmp))
-            os.replace(faiss_tmp, faiss_final)
-            written.append(faiss_final)
+            writer = self.index_writer if self.index_writer is not None else make_index_writer(self.settings, vector_dir)
+            writer.write(document_id, array, chunk_ids)
+            written.append(document_id)
             logger.info("Indexed %s with %d chunks", report_path.name, len(chunks))
         return written

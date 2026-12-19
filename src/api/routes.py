@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from src.api.middleware import AppError, check_limits, problem
 from src.questions_processing import QuestionsProcessor
 from src.retrieval import VectorRetriever
+from src.retrieval.index_store import make_index_store
 from src.store import validate_corpus_id
 
 logger = logging.getLogger(__name__)
@@ -197,9 +198,27 @@ def build_router(deps: RouterDeps):
                 jobs.jobs.pop(job_id, None)
         if tasks:
             await asyncio.gather(*(asyncio.wait_for(asyncio.shield(task), timeout=30) for task in tasks), return_exceptions=True)
+        manifest = None
+        try:
+            version = store.current_version(corpus_id)
+            if version is not None:
+                manifest = store.load_manifest(corpus_id, version)
+        except (ValueError, OSError):
+            manifest = None
         async with deps.cache.load_lock:
             deps.cache.evict(corpus_id)
         await run_in_threadpool(store.delete, corpus_id)
+        if settings.vector_store == "qdrant" and manifest:
+            document_ids = [doc.get("document_id") for doc in manifest.get("documents", []) if doc.get("document_id")]
+
+            def cleanup():
+                index_store = make_index_store(settings)
+                try:
+                    index_store.delete_documents(document_ids)
+                finally:
+                    index_store.close()
+
+            await run_in_threadpool(cleanup)
         return {"deleted": True, "corpus_id": corpus_id}
 
     @router.get("/api/v1/jobs/{job_id}")

@@ -7,7 +7,7 @@ import numpy as np
 from rank_bm25 import BM25Okapi
 
 from src.llm import LLMClient
-from src.retrieval.index_store import FaissIndexStore
+from src.retrieval.index_store import make_index_store
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +34,7 @@ class VectorRetriever:
         self.chunks = []
         vector_dir = Path(vector_dir)
         chunked_dir = Path(chunked_dir)
-        self.index_store = index_store if index_store is not None else FaissIndexStore(vector_dir)
+        self.index_store = index_store if index_store is not None else make_index_store(settings, vector_dir)
         if not self.documents:
             raise ValueError("No documents provided to retriever")
         for document in self.documents:

@@ -38,6 +38,8 @@ The LLM layer is provider-generic and configured entirely through `.env`. Any Op
 | `MIN_SIMILARITY` | `0.10` | Minimum cosine similarity for evidence |
 | `RERANKER` | `none` | `llm` reorders over-retrieved candidates with a listwise LLM ranking before answering |
 | `RERANK_CANDIDATES` | `50` | Candidate pool size fed to the reranker |
+| `VECTOR_STORE` | `faiss` | `qdrant` switches vector storage to Qdrant (install the extra: `uv sync --extra qdrant` or `pip install qdrant-client`) |
+| `QDRANT_URL` / `QDRANT_PATH` | empty / `data/qdrant` | Qdrant server URL, or a local persistence path |
 | `MAX_CONTEXT_CHARS` | `24000` | Context budget per question |
 | `CHUNK_SIZE_TOKENS` / `CHUNK_OVERLAP_TOKENS` | `300` / `50` | Chunking |
 | `PARSE_WORKERS` / `PARSE_BATCH_SIZE` | `4` / `2` | PDF parsing parallelism |

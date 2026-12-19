@@ -91,6 +91,9 @@ class Settings:
     trust_proxy: bool
     reranker: str
     rerank_candidates: int
+    vector_store: str
+    qdrant_url: str
+    qdrant_path: str
 
     def __post_init__(self):
         if self.chunk_overlap_tokens >= self.chunk_size_tokens:
@@ -99,6 +102,8 @@ class Settings:
             raise ValueError("MAX_TOTAL_MB must be >= MAX_FILE_SIZE_MB")
         if self.reranker not in ("none", "llm"):
             raise ValueError(f"RERANKER must be 'none' or 'llm', got {self.reranker!r}")
+        if self.vector_store not in ("faiss", "qdrant"):
+            raise ValueError(f"VECTOR_STORE must be 'faiss' or 'qdrant', got {self.vector_store!r}")
 
     @property
     def data_dir(self):
@@ -168,4 +173,7 @@ class Settings:
             trust_proxy=_env_str("TRUST_PROXY", "").lower() in ("1", "true", "yes"),
             reranker=_env_str("RERANKER", "none").lower(),
             rerank_candidates=_env_int("RERANK_CANDIDATES", 50, minimum=1),
+            vector_store=_env_str("VECTOR_STORE", "faiss").lower(),
+            qdrant_url=_env_str("QDRANT_URL", ""),
+            qdrant_path=_env_str("QDRANT_PATH", ""),
         )

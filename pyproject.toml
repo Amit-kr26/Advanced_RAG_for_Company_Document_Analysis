@@ -33,6 +33,11 @@ dependencies = [
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[project.optional-dependencies]
+qdrant = [
+    "qdrant-client (>=1.12,<2)",
+]
+
 [dependency-groups]
 dev = [
     "pytest (>=8,<10)",
