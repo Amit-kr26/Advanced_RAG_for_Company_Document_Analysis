@@ -35,7 +35,8 @@ class VectorDBIngestor:
             if chunk.get("context_prefix"):
                 prefix_parts.append(str(chunk["context_prefix"]))
             prefix = " | ".join(prefix_parts)
-            embed_texts.append(f"{prefix}\n{chunk['text']}" if prefix else chunk["text"])
+            body = chunk.get("embed_text") or chunk["text"]
+            embed_texts.append(f"{prefix}\n{body}" if prefix else body)
         return self.llm.embed_texts(embed_texts)
 
     def process_reports(self, chunked_dir, vector_dir, documents):

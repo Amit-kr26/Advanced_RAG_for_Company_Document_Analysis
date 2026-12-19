@@ -48,6 +48,24 @@ class TextSplitter:
         flush()
         return segments
 
+    def _verbalize_table(self, lines, heading_prefix, page):
+        caption = f"Table on page {page}"
+        if heading_prefix:
+            caption += f" in section {heading_prefix}"
+        sentences = [caption + "."]
+        header = None
+        for line in lines:
+            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            if not cells or all(set(cell) <= {"-", ":", " "} for cell in cells):
+                continue
+            if header is None:
+                header = cells
+                continue
+            pairs = [f"{name}: {value}" for name, value in zip(header, cells) if name and value]
+            if pairs:
+                sentences.append("; ".join(pairs) + ".")
+        return " ".join(sentences)
+
     def _split_table(self, lines, page, heading_prefix, table_id):
         header = []
         rows = lines
@@ -96,6 +114,7 @@ class TextSplitter:
                         "type": "table",
                         "context_prefix": heading_prefix,
                         "table_id": table_id,
+                        "embed_text": self._verbalize_table(lines, heading_prefix, page),
                     }
                 )
         return result
