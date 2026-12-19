@@ -9,7 +9,7 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from evals.metrics import exact_match, summarize, to_markdown
+from evals.metrics import exact_match, summarize, to_markdown, to_retrieval_markdown
 
 
 def load_golden(path):
@@ -70,6 +70,9 @@ def run(args):
                     "unanswerable": bool(item.get("unanswerable")),
                     "tolerance": item.get("tolerance", 0.0),
                     "citations": body.get("citations") or [],
+                    "retrieved": body.get("retrieval") or [],
+                    "gold_evidence": item.get("gold_evidence") or [],
+                    "k": item.get("k", 10),
                     "latency_s": latency,
                 }
             )
@@ -77,6 +80,10 @@ def run(args):
     summary = summarize(records)
     table = to_markdown(summary)
     print(table)
+    retrieval_table = to_retrieval_markdown(summary)
+    if retrieval_table:
+        print()
+        print(retrieval_table)
     if args.out:
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -90,7 +97,8 @@ def run(args):
         details = "\n".join(
             f"- {record['question']} -> predicted {record['predicted']!r}, gold {record['gold']!r}" for record in wrong[:20]
         )
-        out.write_text(f"# Evaluation results\n\n{table}\n\n## Sample of answering items\n\n{details}\n", encoding="utf-8")
+        retrieval_section = f"\n{retrieval_table}\n" if retrieval_table else ""
+        out.write_text(f"# Evaluation results\n\n{table}\n{retrieval_section}\n## Sample of answering items\n\n{details}\n", encoding="utf-8")
         print(f"wrote {out}", file=sys.stderr)
 
 

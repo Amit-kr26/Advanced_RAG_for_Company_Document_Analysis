@@ -97,13 +97,13 @@ curl -s -H 'Content-Type: application/json' \
 ## Evaluation
 
 `evals/run_eval.py` scores a running server against a golden set (JSONL, one item per line):
-`{"question": ..., "schema": "number", "gold_answer": 1234, "gold_pages": [12], "unanswerable": false, "tolerance": 0.01}`.
+`{"question": ..., "schema": "number", "gold_answer": 1234, "gold_pages": [12], "gold_evidence": [{"document_id": "...", "page": 12}], "unanswerable": false, "tolerance": 0.01}`.
 
 ```bash
 python evals/run_eval.py --corpus-id <id> --golden evals/golden.jsonl --out evals/results.md
 ```
 
-It reports per schema: answered rate, accuracy (numeric tolerance or list equality), abstention accuracy on unanswerable items, citation accuracy against gold pages, and p50 latency.
+It reports per schema: answered rate, accuracy (numeric tolerance or list equality), abstention accuracy on unanswerable items, citation accuracy against gold pages, p50 latency, and - when `gold_evidence` is provided - retrieval Recall@10 and MRR@10 against the retrieval diagnostics returned with each answer.
 
 ## Layout
 

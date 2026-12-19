@@ -116,6 +116,19 @@ class QuestionsProcessor:
                 return True
         return False
 
+    def _retrieval_meta(self, chunks):
+        return [
+            {
+                "document_id": chunk.get("document_id"),
+                "chunk_id": chunk.get("chunk_id"),
+                "page": chunk.get("page"),
+                "distance": chunk.get("distance"),
+                "bm25_score": chunk.get("bm25_score"),
+                "score": chunk.get("score"),
+            }
+            for chunk in chunks
+        ]
+
     def _citation_for(self, chunk, quote):
         return {
             "document_id": chunk.get("document_id"),
@@ -141,6 +154,7 @@ class QuestionsProcessor:
             chunks = self.retriever.retrieve(question, top_n=10)
         except Exception as exc:
             raise RuntimeError("Retrieval failed") from exc
+        retrieval_meta = self._retrieval_meta(chunks)
         if not self._gate_passes(chunks):
             return {
                 "status": "not_found",
@@ -151,6 +165,7 @@ class QuestionsProcessor:
                 "verification": {"passed": False, "issues": ["no_relevant_evidence"]},
                 "usage": {},
                 "comparative": None,
+                "retrieval": retrieval_meta,
             }
         context, used = self._format_context(chunks)
         if not used:
@@ -163,6 +178,7 @@ class QuestionsProcessor:
                 "verification": {"passed": False, "issues": ["empty_context"]},
                 "usage": {},
                 "comparative": None,
+                "retrieval": retrieval_meta,
             }
         system, user = build_messages(question, context, kind)
         try:
@@ -197,6 +213,7 @@ class QuestionsProcessor:
             "verification": verification,
             "usage": usage,
             "comparative": None,
+            "retrieval": retrieval_meta,
         }
 
     def _company_documents(self, question):
@@ -276,6 +293,7 @@ class QuestionsProcessor:
         companies = self._company_groups(question)
         total_usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
         entries = []
+        retrieval_meta = []
         for label, documents in companies:
             entry = {
                 "company": label,
@@ -298,6 +316,7 @@ class QuestionsProcessor:
                 chunks = self.retriever.retrieve(question, top_n=5, document_ids=[doc["document_id"] for doc in documents])
             except Exception as exc:
                 raise RuntimeError("Retrieval failed") from exc
+            retrieval_meta.extend(self._retrieval_meta(chunks))
             if not self._gate_passes(chunks):
                 entry["reason"] = "no_relevant_evidence"
                 entries.append(entry)
@@ -400,6 +419,7 @@ class QuestionsProcessor:
                 "verification": {"passed": False, "issues": ["no_verified_company_value"]},
                 "usage": total_usage,
                 "comparative": comparison,
+                "retrieval": retrieval_meta,
             }
         if direction is None:
             comparison["ambiguous_direction"] = True
@@ -412,6 +432,7 @@ class QuestionsProcessor:
                 "verification": {"passed": False, "issues": ["ambiguous_direction"]},
                 "usage": total_usage,
                 "comparative": comparison,
+                "retrieval": retrieval_meta,
             }
         currencies = {normalize_currency(entry["currency"]) for entry in eligible}
         if len(currencies) > 1 and not slots["currencies"]:
@@ -425,6 +446,7 @@ class QuestionsProcessor:
                 "verification": {"passed": False, "issues": ["currency_mismatch_across_companies"]},
                 "usage": total_usage,
                 "comparative": comparison,
+                "retrieval": retrieval_meta,
             }
         ordered_values = sorted((parse_decimal(entry["value"]) for entry in eligible), reverse=(direction == "max"))
         best_value = ordered_values[0]
@@ -440,6 +462,7 @@ class QuestionsProcessor:
                 "verification": {"passed": False, "issues": ["tied_values"]},
                 "usage": total_usage,
                 "comparative": comparison,
+                "retrieval": retrieval_meta,
             }
         winner = tied[0]
         comparison["winner"] = winner["company"]
@@ -455,6 +478,7 @@ class QuestionsProcessor:
             "verification": {"passed": complete, "issues": [] if complete else ["incomplete_comparison"]},
             "usage": total_usage,
             "comparative": comparison,
+            "retrieval": retrieval_meta,
         }
 
     def process_question(self, question, schema="auto"):

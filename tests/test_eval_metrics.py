@@ -1,4 +1,4 @@
-from evals.metrics import citation_hit, exact_match, parse_number, summarize, to_markdown
+from evals.metrics import citation_hit, exact_match, mrr_at_k, parse_number, recall_at_k, summarize, to_markdown, to_retrieval_markdown
 
 
 def test_parse_number_formats():
@@ -49,3 +49,34 @@ def test_summarize_and_markdown():
     table = to_markdown(summary)
     assert table.startswith("| Schema")
     assert "| number |" in table
+
+
+def test_recall_and_mrr():
+    gold = [{"document_id": "d1", "page": 5}, {"document_id": "d2", "page": 9}]
+    retrieved = [
+        {"document_id": "d3", "page": 1},
+        {"document_id": "d2", "page": 9},
+        {"document_id": "d1", "page": 5},
+    ]
+    assert recall_at_k(retrieved, gold, k=10) == 1.0
+    assert recall_at_k(retrieved, gold, k=1) == 0.0
+    assert mrr_at_k(retrieved, gold, k=10) == 0.5
+    assert recall_at_k(retrieved, gold, k=0) == 0.0
+    assert recall_at_k([], []) is None
+
+
+def test_summarize_includes_retrieval_metrics():
+    records = [
+        {
+            "schema": "number",
+            "status": "answered",
+            "predicted": 1,
+            "gold": 1,
+            "retrieved": [{"document_id": "d1", "page": 3}],
+            "gold_evidence": [{"document_id": "d1", "page": 3}],
+        }
+    ]
+    summary = summarize(records)
+    assert summary["number"]["recall_at_10"] == 1.0
+    assert summary["number"]["mrr_at_10"] == 1.0
+    assert "Recall@10" in to_retrieval_markdown(summary)

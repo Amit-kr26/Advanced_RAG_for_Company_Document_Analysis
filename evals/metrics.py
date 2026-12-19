@@ -54,6 +54,34 @@ def citation_hit(citations, gold_pages):
     return bool(cited_pages & gold)
 
 
+def evidence_key(item):
+    document_id = str(item.get("document_id") or "")
+    page = item.get("page")
+    try:
+        page = int(page)
+    except (TypeError, ValueError):
+        page = None
+    return (document_id, page)
+
+
+def recall_at_k(retrieved, gold, k=10):
+    gold_keys = {evidence_key(item) for item in gold}
+    if not gold_keys:
+        return None
+    retrieved_keys = {evidence_key(item) for item in (retrieved or [])[:k]}
+    return len(gold_keys & retrieved_keys) / len(gold_keys)
+
+
+def mrr_at_k(retrieved, gold, k=10):
+    gold_keys = {evidence_key(item) for item in gold}
+    if not gold_keys:
+        return None
+    for rank, item in enumerate((retrieved or [])[:k], start=1):
+        if evidence_key(item) in gold_keys:
+            return 1.0 / rank
+    return 0.0
+
+
 def summarize(records):
     by_schema = {}
     for record in records:
@@ -69,6 +97,8 @@ def summarize(records):
                 "citation_hits": 0,
                 "citation_total": 0,
                 "latencies": [],
+                "recalls": [],
+                "mrrs": [],
             },
         )
         stats["total"] += 1
@@ -89,6 +119,13 @@ def summarize(records):
                 stats["citation_hits"] += 1
         if isinstance(record.get("latency_s"), (int, float)):
             stats["latencies"].append(float(record["latency_s"]))
+        gold_evidence = record.get("gold_evidence")
+        if gold_evidence:
+            recall = recall_at_k(record.get("retrieved"), gold_evidence, record.get("k", 10))
+            mrr = mrr_at_k(record.get("retrieved"), gold_evidence, record.get("k", 10))
+            if recall is not None:
+                stats["recalls"].append(recall)
+                stats["mrrs"].append(mrr)
     summary = {}
     for schema, stats in by_schema.items():
         answerable = stats["total"] - stats["abstention_total"]
@@ -102,6 +139,8 @@ def summarize(records):
             "abstention_accuracy": stats["abstention_correct"] / stats["abstention_total"] if stats["abstention_total"] else None,
             "citation_accuracy": stats["citation_hits"] / stats["citation_total"] if stats["citation_total"] else None,
             "p50_latency_s": p50,
+            "recall_at_10": sum(stats["recalls"]) / len(stats["recalls"]) if stats["recalls"] else None,
+            "mrr_at_10": sum(stats["mrrs"]) / len(stats["mrrs"]) if stats["mrrs"] else None,
         }
     return summary
 
@@ -127,4 +166,17 @@ def to_markdown(summary):
                 latency=fmt(stats["p50_latency_s"]),
             )
         )
+    return "\n".join(lines)
+
+
+def to_retrieval_markdown(summary):
+    rows = {schema: stats for schema, stats in summary.items() if stats.get("recall_at_10") is not None}
+    if not rows:
+        return ""
+    lines = [
+        "| Schema | Recall@10 | MRR@10 |",
+        "|---|---|---|",
+    ]
+    for schema, stats in rows.items():
+        lines.append("| {schema} | {recall:.2f} | {mrr:.2f} |".format(schema=schema, recall=stats["recall_at_10"], mrr=stats["mrr_at_10"] or 0.0))
     return "\n".join(lines)
