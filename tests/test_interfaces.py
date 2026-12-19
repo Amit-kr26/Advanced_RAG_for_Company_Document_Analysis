@@ -10,17 +10,17 @@ def test_pdf_parser_conforms_to_parser_protocol():
     assert isinstance(PdfParser(), Parser)
 
 
-def test_dummy_retriever_conforms_to_protocol():
-    class Dummy:
-        documents = []
+def test_object_without_parse_is_not_parser():
+    class Incomplete:
+        name = "x"
 
-        def retrieve(self, query, top_n=10, document_ids=None, candidate_n=50):
-            return []
-
-    assert isinstance(Dummy(), Retriever)
+    assert not isinstance(Incomplete(), Parser)
 
 
 def test_vector_retriever_signature_matches_protocol():
     expected = inspect.signature(Retriever.retrieve)
     actual = inspect.signature(VectorRetriever.retrieve)
     assert list(expected.parameters) == list(actual.parameters)
+    for name, parameter in expected.parameters.items():
+        assert actual.parameters[name].kind == parameter.kind
+        assert actual.parameters[name].default == parameter.default

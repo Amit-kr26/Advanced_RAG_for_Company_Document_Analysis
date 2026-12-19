@@ -27,8 +27,8 @@ class JobManager:
         self.jobs = {}
         self.jobs_lock = threading.Lock()
         self.job_tasks = {}
-        self.version_lock = None
-        self.build_semaphore = None
+        self.version_lock = asyncio.Lock()
+        self.build_semaphore = asyncio.Semaphore(1)
         self.publish_lock = threading.Lock()
 
     def bind_loop_primitives(self):

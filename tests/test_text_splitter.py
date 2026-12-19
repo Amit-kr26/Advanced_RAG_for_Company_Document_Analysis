@@ -50,9 +50,16 @@ def test_heading_prefix_uses_heading_at_or_before_chunk():
     splitter = TextSplitter(chunk_size=20, chunk_overlap=5)
     page = {"page": 1, "text": "# First\n" + ("alpha " * 30) + "\n## Second\n" + ("beta " * 30)}
     chunks, _prefix = splitter._split_page(page)
-    for chunk in chunks:
-        if "beta" in chunk["text"].split("## Second")[-1] and "## Second" not in chunk["text"]:
-            assert chunk["context_prefix"] == "Second"
+    after_heading = [
+        chunk for chunk in chunks if "beta" in chunk["text"] and "## Second" not in chunk["text"]
+    ]
+    assert after_heading
+    for chunk in after_heading:
+        assert chunk["context_prefix"] == "Second"
+    before_heading = [chunk for chunk in chunks if "alpha" in chunk["text"]]
+    assert before_heading
+    for chunk in before_heading:
+        assert chunk["context_prefix"] == "First"
 
 
 def test_split_report_assigns_unique_ids_and_table_ids():

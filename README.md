@@ -96,11 +96,11 @@ curl -s -H 'Content-Type: application/json' \
 
 ## Evaluation
 
-`eval/run_eval.py` scores a running server against a golden set (JSONL, one item per line):
+`evals/run_eval.py` scores a running server against a golden set (JSONL, one item per line):
 `{"question": ..., "schema": "number", "gold_answer": 1234, "gold_pages": [12], "unanswerable": false, "tolerance": 0.01}`.
 
 ```bash
-python eval/run_eval.py --corpus-id <id> --golden eval/golden.jsonl --out eval/results.md
+python evals/run_eval.py --corpus-id <id> --golden evals/golden.jsonl --out evals/results.md
 ```
 
 It reports per schema: answered rate, accuracy (numeric tolerance or list equality), abstention accuracy on unanswerable items, citation accuracy against gold pages, and p50 latency.
@@ -112,7 +112,7 @@ It reports per schema: answered rate, accuracy (numeric tolerance or list equali
 - `src/config.py` - single validated settings object built from `.env`
 - `src/store.py` - versioned corpus storage with atomic publishing
 - `src/parsing/` - parser interface and the Docling PDF adapter
-- `src/pdf_parsing.py` - Docling PDF conversion to structured JSON
+- `src/pdf_parsing.py` - Docling conversion internals used by the parser adapter
 - `src/parsed_reports_merging.py` - page text preparation with table grouping
 - `src/text_splitter.py` - table-aware, heading-aware chunking
 - `src/ingestion.py` - embedding and FAISS index creation with alignment guarantees
@@ -123,7 +123,7 @@ It reports per schema: answered rate, accuracy (numeric tolerance or list equali
 - `src/verification.py` - deterministic quote/page/scale/currency/period checks
 - `src/questions_processing.py` - question routing, schema inference, per-company comparison
 - `src/pipeline.py` - parse -> merge -> chunk -> embed orchestration
-- `eval/` - golden-set evaluation runner and metrics
+- `evals/` - golden-set evaluation runner and metrics
 - `tests/` - pytest suite
 - `Dockerfile`, `docker-compose.yml` - container build (uv-based) and compose stack
 - `templates/`, `static/` - web UI (no third-party runtime assets)

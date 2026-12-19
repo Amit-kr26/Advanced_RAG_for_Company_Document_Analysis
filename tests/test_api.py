@@ -178,3 +178,41 @@ def test_unknown_job_and_corpus(settings):
         assert client.get("/api/v1/jobs/" + "f" * 32).status_code == 404
         assert client.get("/api/v1/corpora/0123456789abcdef").status_code == 404
         assert client.get("/api/v1/corpora/not-valid").status_code == 400
+
+
+def test_rate_limit_returns_429(settings):
+    limited = replace(settings, rate_limit_per_minute=1)
+    client, _store = make_client(limited)
+    with client:
+        assert client.get("/api/v1/corpora").status_code == 200
+        response = client.get("/api/v1/corpora")
+        assert response.status_code == 429
+        assert response.json()["error"]["code"] == "rate_limited"
+
+
+def test_body_size_guard_rejects_oversized_ask(settings):
+    client, _store = make_client(settings)
+    with client:
+        response = client.post("/api/v1/ask", json={"question": "x" * 200000})
+        assert response.status_code == 413
+        assert response.json()["error"]["code"] == "body_too_large"
+
+
+def test_html_upload_adapter(settings):
+    client, _store = make_client(settings)
+    with client:
+        response = client.post("/upload_pdfs/", files={"files": ("report.pdf", b"%PDF-1.4 fake", "application/pdf")})
+        assert response.status_code == 200
+        assert "Processing started" in response.text
+        assert "data-corpus-id=" in response.text
+
+
+def test_processor_cache_evicted_on_delete(settings):
+    client, store = make_client(settings)
+    with client:
+        created = client.post("/api/v1/corpora", files={"files": ("report.pdf", b"%PDF-1.4 fake", "application/pdf")}).json()
+        wait_for_job(client, created["job_id"])
+        base = f"/api/v1/corpora/{created['corpus_id']}/questions"
+        assert client.post(base, json={"question": "hi"}).status_code == 200
+        assert client.delete(f"/api/v1/corpora/{created['corpus_id']}").status_code == 200
+        assert client.post(base, json={"question": "hi"}).status_code == 404

@@ -9,7 +9,7 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from metrics import summarize, to_markdown
+from evals.metrics import exact_match, summarize, to_markdown
 
 
 def load_golden(path):
@@ -73,14 +73,20 @@ def run(args):
                     "latency_s": latency,
                 }
             )
-            print(f"[{len(records)}/{len(golden)}] {body.get('status'):>14} {item['question'][:60]!r}", file=sys.stderr)
+            print(f"[{len(records)}/{len(golden)}] {str(body.get('status')):>14} {item['question'][:60]!r}", file=sys.stderr)
     summary = summarize(records)
     table = to_markdown(summary)
     print(table)
     if args.out:
         out = Path(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
-        wrong = [record for record in records if not record.get("unanswerable") and record.get("status") in ("answered", "partial")]
+        wrong = [
+            record
+            for record in records
+            if not record.get("unanswerable")
+            and record.get("status") in ("answered", "partial")
+            and not exact_match(record.get("predicted"), record.get("gold"), record.get("tolerance", 0.0))
+        ]
         details = "\n".join(
             f"- {record['question']} -> predicted {record['predicted']!r}, gold {record['gold']!r}" for record in wrong[:20]
         )

@@ -1,9 +1,6 @@
-import logging
 from pathlib import Path
 
 from src.pdf_parsing import PDFParser
-
-logger = logging.getLogger(__name__)
 
 
 class PdfParser:

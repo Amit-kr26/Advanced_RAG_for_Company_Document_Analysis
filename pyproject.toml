@@ -1,6 +1,6 @@
 [project]
 name = "advanced-rag-company-doc-analysis"
-version = "0.2.0"
+version = "2.1.0"
 description = "Advanced RAG for company document analysis"
 authors = [
     {name = "Amit-kr26", email = "amitkr97531@gmail.com"}
@@ -25,6 +25,7 @@ dependencies = [
     "langchain-text-splitters (==0.3.8)",
     "tenacity (==8.5.0)",
     "numpy (==1.26.4)",
+    "httpx (>=0.27.2,<1.0.0)",
 ]
 
 
@@ -34,9 +35,8 @@ build-backend = "hatchling.build"
 
 [dependency-groups]
 dev = [
-    "pytest",
-    "ruff",
-    "httpx<1",
+    "pytest (>=8,<10)",
+    "ruff (>=0.6,<1)",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -48,7 +48,6 @@ testpaths = ["tests"]
 
 [tool.ruff]
 target-version = "py311"
-line-length = 120
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F"]

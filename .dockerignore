@@ -1,11 +1,13 @@
 .git
 data
-__pycache__
-*.pyc
+**/__pycache__
+**/*.pyc
 .pytest_cache
 .ruff_cache
 .venv
 tests
-eval
+evals
 *.md
-!.README.md
+!README.md
+.env
+.env.*

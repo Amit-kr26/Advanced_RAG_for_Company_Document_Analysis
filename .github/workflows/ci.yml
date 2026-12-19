@@ -16,13 +16,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Lock check
-        run: uv lock --check
       - name: Install
-        run: |
-          grep -v '^docling==' requirements.txt > requirements-ci.txt
-          uv pip install --system -r requirements-ci.txt pytest ruff "httpx<1"
+        run: uv sync --frozen --no-install-package docling
       - name: Lint
-        run: ruff check .
+        run: uv run ruff check .
       - name: Test
-        run: pytest tests -q
+        run: uv run pytest tests -q

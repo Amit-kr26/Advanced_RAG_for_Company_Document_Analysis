@@ -25,7 +25,7 @@ class ProcessorCache:
         self.processor_factory = processor_factory
         self.cache = {}
         self.lock = threading.Lock()
-        self.load_lock = None
+        self.load_lock = asyncio.Lock()
 
     def bind_loop_primitives(self):
         self.load_lock = asyncio.Lock()

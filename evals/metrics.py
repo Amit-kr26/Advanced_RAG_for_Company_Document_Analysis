@@ -45,7 +45,13 @@ def citation_hit(citations, gold_pages):
         page = citation.get("page") if isinstance(citation, dict) else None
         if isinstance(page, int):
             cited_pages.add(page)
-    return bool(cited_pages & {int(page) for page in gold_pages})
+    gold = set()
+    for page in gold_pages:
+        try:
+            gold.add(int(page))
+        except (TypeError, ValueError):
+            continue
+    return bool(cited_pages & gold)
 
 
 def summarize(records):
