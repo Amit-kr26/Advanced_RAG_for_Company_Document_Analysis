@@ -77,6 +77,15 @@ def test_summarize_includes_retrieval_metrics():
         }
     ]
     summary = summarize(records)
-    assert summary["number"]["recall_at_10"] == 1.0
-    assert summary["number"]["mrr_at_10"] == 1.0
-    assert "Recall@10" in to_retrieval_markdown(summary)
+    assert summary["number"]["recall_at_k"] == 1.0
+    assert summary["number"]["mrr_at_k"] == 1.0
+    assert "Recall@k" in to_retrieval_markdown(summary)
+
+
+def test_summarize_skips_retrieval_when_not_measured():
+    records = [
+        {"schema": "number", "status": "answered", "predicted": 1, "gold": 1, "retrieved": None, "gold_evidence": [{"document_id": "d1", "page": 3}]},
+        {"schema": "number", "status": "answered", "predicted": 1, "gold": 1, "retrieved": [], "gold_evidence": [{"document_id": "d1", "page": 3}], "k": -5},
+    ]
+    summary = summarize(records)
+    assert summary["number"]["recall_at_k"] == 0.0

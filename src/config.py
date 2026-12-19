@@ -129,6 +129,12 @@ class Settings:
             "chunk_size_tokens": self.chunk_size_tokens,
             "chunk_overlap_tokens": self.chunk_overlap_tokens,
             "min_similarity": self.min_similarity,
+            "reranker": self.reranker,
+            "rerank_candidates": self.rerank_candidates,
+            "agent_max_steps": self.agent_max_steps,
+            "parent_expansion": self.parent_expansion,
+            "vector_store": self.vector_store,
+            "tokenizer_encoding": self.tokenizer_encoding,
         }
 
     @classmethod
@@ -175,7 +181,7 @@ class Settings:
             tokenizer_encoding=_env_str("TOKENIZER_ENCODING", "o200k_base"),
             trust_proxy=_env_str("TRUST_PROXY", "").lower() in ("1", "true", "yes"),
             reranker=_env_str("RERANKER", "none").lower(),
-            rerank_candidates=_env_int("RERANK_CANDIDATES", 50, minimum=1),
+            rerank_candidates=_env_int("RERANK_CANDIDATES", 50, minimum=1, maximum=200),
             agent_max_steps=_env_int("AGENT_MAX_STEPS", 3, minimum=1, maximum=8),
             parent_expansion=_env_str("PARENT_EXPANSION", "false").lower() in ("1", "true", "yes"),
             answer_cache_size=_env_int("ANSWER_CACHE_SIZE", 128, minimum=0),

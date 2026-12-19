@@ -132,8 +132,13 @@ def make_index_store(settings, vector_dir=None):
 
 def make_index_writer(settings, vector_dir):
     if getattr(settings, "vector_store", "faiss") == "qdrant":
-        from src.retrieval.qdrant_store import QdrantIndexWriter
+        from src.retrieval.qdrant_store import QdrantIndexWriter, corpus_from_path, namespace_from_path
 
         location = _qdrant_location(settings)
-        return QdrantIndexWriter(url=location["url"], path=location["path"])
+        return QdrantIndexWriter(
+            url=location["url"],
+            path=location["path"],
+            namespace=namespace_from_path(vector_dir),
+            corpus_id=corpus_from_path(vector_dir),
+        )
     return FaissIndexWriter(Path(vector_dir))

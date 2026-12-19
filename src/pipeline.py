@@ -4,12 +4,11 @@ import re
 import shutil
 from pathlib import Path
 
-import faiss
-
 from src.facts import build_facts
 from src.ingestion import VectorDBIngestor
 from src.parsed_reports_merging import PageTextPreparation
 from src.parsing.pdf import PdfParser
+from src.retrieval.index_store import make_index_store
 from src.pdf_parsing import _file_sha256
 from src.text_splitter import TextSplitter
 
@@ -120,9 +119,7 @@ class Pipeline:
                 }
             )
         facts_path = version_dir / "facts.db"
-        facts_count = build_facts(parsed_dir, documents, facts_path)
-        if facts_count < 0:
-            raise RuntimeError("Fact extraction failed")
+        build_facts(parsed_dir, documents, facts_path)
         report("embedding")
         logger.info("Embedding %d chunked reports", len(documents))
         written = VectorDBIngestor(self.settings).process_reports(chunked_dir, vector_dir, documents)
@@ -133,15 +130,17 @@ class Pipeline:
         if len(indexed_documents) != len(documents):
             skipped = [doc["filename"] for doc in documents if doc["document_id"] not in indexed_ids]
             logger.warning("Skipped %d document(s) with no chunks: %s", len(skipped), skipped)
-        for document in indexed_documents:
-            document_id = document["document_id"]
-            with open(vector_dir / f"{document_id}.ids.json", "r", encoding="utf-8") as handle:
-                ids_manifest = json.load(handle)
-            index = faiss.read_index(str(vector_dir / f"{document_id}.faiss"))
-            if int(index.ntotal) != int(ids_manifest.get("chunk_count") or -1):
-                raise RuntimeError(f"Index/chunk count mismatch for document {document_id}")
-        faiss_count = len(list(vector_dir.glob("*.faiss")))
+        index_store = make_index_store(self.settings, vector_dir)
+        try:
+            for document in indexed_documents:
+                stored = index_store.open(document["document_id"])
+                if stored.count != stored.chunk_count:
+                    raise RuntimeError(f"Index/chunk count mismatch for document {document['document_id']}")
+        finally:
+            close = getattr(index_store, "close", None)
+            if close is not None:
+                close()
         ids_count = len(list(vector_dir.glob("*.ids.json")))
-        if faiss_count != len(indexed_documents) or ids_count != len(indexed_documents):
+        if ids_count != len(indexed_documents):
             raise RuntimeError("Vector ingestion output does not match indexed document count")
         return indexed_documents

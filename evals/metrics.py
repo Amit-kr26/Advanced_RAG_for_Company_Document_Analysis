@@ -82,6 +82,13 @@ def mrr_at_k(retrieved, gold, k=10):
     return 0.0
 
 
+def _validated_k(record):
+    k = record.get("k", 10)
+    if not isinstance(k, int) or isinstance(k, bool) or k <= 0:
+        return 10
+    return k
+
+
 def summarize(records):
     by_schema = {}
     for record in records:
@@ -120,9 +127,10 @@ def summarize(records):
         if isinstance(record.get("latency_s"), (int, float)):
             stats["latencies"].append(float(record["latency_s"]))
         gold_evidence = record.get("gold_evidence")
-        if gold_evidence:
-            recall = recall_at_k(record.get("retrieved"), gold_evidence, record.get("k", 10))
-            mrr = mrr_at_k(record.get("retrieved"), gold_evidence, record.get("k", 10))
+        if gold_evidence and record.get("retrieved") is not None:
+            k = _validated_k(record)
+            recall = recall_at_k(record.get("retrieved"), gold_evidence, k)
+            mrr = mrr_at_k(record.get("retrieved"), gold_evidence, k)
             if recall is not None:
                 stats["recalls"].append(recall)
                 stats["mrrs"].append(mrr)
@@ -139,8 +147,8 @@ def summarize(records):
             "abstention_accuracy": stats["abstention_correct"] / stats["abstention_total"] if stats["abstention_total"] else None,
             "citation_accuracy": stats["citation_hits"] / stats["citation_total"] if stats["citation_total"] else None,
             "p50_latency_s": p50,
-            "recall_at_10": sum(stats["recalls"]) / len(stats["recalls"]) if stats["recalls"] else None,
-            "mrr_at_10": sum(stats["mrrs"]) / len(stats["mrrs"]) if stats["mrrs"] else None,
+            "recall_at_k": sum(stats["recalls"]) / len(stats["recalls"]) if stats["recalls"] else None,
+            "mrr_at_k": sum(stats["mrrs"]) / len(stats["mrrs"]) if stats["mrrs"] else None,
         }
     return summary
 
@@ -170,13 +178,13 @@ def to_markdown(summary):
 
 
 def to_retrieval_markdown(summary):
-    rows = {schema: stats for schema, stats in summary.items() if stats.get("recall_at_10") is not None}
+    rows = {schema: stats for schema, stats in summary.items() if stats.get("recall_at_k") is not None}
     if not rows:
         return ""
     lines = [
-        "| Schema | Recall@10 | MRR@10 |",
+        "| Schema | Recall@k | MRR@k |",
         "|---|---|---|",
     ]
     for schema, stats in rows.items():
-        lines.append("| {schema} | {recall:.2f} | {mrr:.2f} |".format(schema=schema, recall=stats["recall_at_10"], mrr=stats["mrr_at_10"] or 0.0))
+        lines.append("| {schema} | {recall:.2f} | {mrr:.2f} |".format(schema=schema, recall=stats["recall_at_k"], mrr=stats["mrr_at_k"] or 0.0))
     return "\n".join(lines)

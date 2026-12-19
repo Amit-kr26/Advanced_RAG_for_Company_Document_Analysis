@@ -13,13 +13,13 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-install-project --no-group dev
+RUN uv sync --frozen --no-install-project --no-group dev --extra qdrant
 
 COPY app.py README.md LICENSE ./
 COPY src ./src
 COPY templates ./templates
 COPY static ./static
-RUN uv sync --frozen --no-group dev
+RUN uv sync --frozen --no-group dev --extra qdrant
 
 RUN useradd --create-home --uid 1000 appuser \
     && mkdir -p /app/data \

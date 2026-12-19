@@ -115,7 +115,7 @@ def install(app, settings):
         request.state.request_id = uuid.uuid4().hex
         upload_paths = request.url.path.startswith("/api/v1/corpora") or request.url.path == "/upload_pdfs/"
         ask_paths = request.url.path in ("/api/v1/ask", "/ask_question/") or (
-            request.url.path.startswith("/api/v1/corpora/") and request.url.path.endswith("/questions")
+            request.url.path.startswith("/api/v1/corpora/") and request.url.path.endswith(("/questions", "/batch-questions"))
         )
         if request.method == "POST" and (upload_paths or ask_paths):
             if "chunked" in request.headers.get("transfer-encoding", "").lower():

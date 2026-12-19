@@ -35,7 +35,7 @@ class LLMReranker:
         blocks = []
         for index, chunk in enumerate(chunks):
             text = sanitize_chunk_text(chunk.get("text", ""))[: self.max_block_chars]
-            label = chunk.get("company") or chunk.get("filename") or chunk.get("document_id")
+            label = sanitize_chunk_text(chunk.get("company") or chunk.get("filename") or chunk.get("document_id"))[:100]
             blocks.append(f"[block_id={index}] source={label} page={chunk.get('page')}\n{text}")
         system = (
             "You rank retrieved passages by how well they answer the query. "

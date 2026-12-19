@@ -7,11 +7,11 @@ from src.facts import build_facts, table_rows
 from src.questions_processing import QuestionsProcessor
 
 
-def make_table(rows, table_id=0, page=12):
+def make_table(rows, table_id=0, page=12, markdown="| ... |"):
     return {
         "table_id": table_id,
         "page": page,
-        "markdown": "| ... |",
+        "markdown": markdown,
         "json": {"data": {"grid": [[{"text": cell} for cell in row] for row in rows]}},
     }
 
@@ -31,7 +31,7 @@ def test_table_rows_extracts_label_value_pairs():
             ["", "", ""],
         ]
     )
-    rows = table_rows(table)
+    rows = [(label, col, raw, str(num)) for label, col, raw, num in table_rows(table)]
     assert ("Total assets", "2022", "100", "100") in rows
     assert ("Revenue", "2023", "60", "60") in rows
     assert all(label for label, _col, _raw, _num in rows)
@@ -166,6 +166,50 @@ def test_no_facts_db_means_rag_path(settings):
     retriever = FakeRetriever()
     llm = FakeLLM()
     processor = QuestionsProcessor(settings, retriever, llm)
+    result = processor.process_question("What were Acme total assets in 2022?", "number")
+    assert result.get("path") != "facts_sql"
+    assert llm.calls == 1
+
+
+def test_units_and_currency_inferred_from_table_context(settings, tmp_path):
+    parsed_dir = tmp_path / "parsed"
+    write_report(
+        parsed_dir,
+        "doc1",
+        [make_table([["Item", "2022"], ["Total assets", "100"]], markdown="(in $ millions)\n| Item | 2022 |")],
+    )
+    documents = [{"document_id": "doc1", "company": "Acme", "year": 2023, "filename": "Acme_2023.pdf"}]
+    db_path = tmp_path / "facts.db"
+    build_facts(parsed_dir, documents, db_path)
+    connection = sqlite3.connect(db_path)
+    try:
+        row = connection.execute("SELECT value_num, currency, unit FROM facts").fetchone()
+    finally:
+        connection.close()
+    assert row == ("100000000", "USD", "millions")
+
+
+def test_column_year_wins_over_document_year(settings, facts_db):
+    processor, _retriever, _llm = make_processor(settings, facts_db)
+    assert processor._facts_lookup("What were Acme total assets in 2023?") is None
+    assert processor._facts_lookup("What were Acme total assets in 2022?") is not None
+
+
+def test_named_company_absent_falls_back(settings, facts_db):
+    processor, _retriever, _llm = make_processor(settings, facts_db)
+    assert processor._facts_lookup('What were "Beta" total assets in 2022?') is None
+
+
+def test_currency_question_requires_matching_currency(settings, facts_db):
+    processor, _retriever, _llm = make_processor(settings, facts_db)
+    assert processor._facts_lookup("What were Acme total assets in 2022 in USD?") is None
+    assert processor._facts_lookup("What were Acme total assets in 2022?") is not None
+
+
+def test_corrupt_facts_db_falls_back(settings, tmp_path):
+    db_path = tmp_path / "facts.db"
+    db_path.write_bytes(b"this is not a sqlite database at all")
+    processor, retriever, llm = make_processor(settings, db_path)
     result = processor.process_question("What were Acme total assets in 2022?", "number")
     assert result.get("path") != "facts_sql"
     assert llm.calls == 1

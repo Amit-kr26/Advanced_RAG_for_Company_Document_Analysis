@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import html
 import logging
 import threading
@@ -246,24 +247,15 @@ def build_router(deps: RouterDeps):
                 jobs.jobs.pop(job_id, None)
         if tasks:
             await asyncio.gather(*(asyncio.wait_for(asyncio.shield(task), timeout=30) for task in tasks), return_exceptions=True)
-        manifest = None
-        try:
-            version = store.current_version(corpus_id)
-            if version is not None:
-                manifest = store.load_manifest(corpus_id, version)
-        except (ValueError, OSError):
-            manifest = None
         async with deps.cache.load_lock:
             deps.cache.evict(corpus_id)
         deps.answer_cache.clear(corpus_id)
         await run_in_threadpool(store.delete, corpus_id)
-        if settings.vector_store == "qdrant" and manifest:
-            document_ids = [doc.get("document_id") for doc in manifest.get("documents", []) if doc.get("document_id")]
-
+        if settings.vector_store == "qdrant":
             def cleanup():
                 index_store = make_index_store(settings)
                 try:
-                    index_store.delete_documents(document_ids)
+                    index_store.delete_corpus(corpus_id)
                 finally:
                     index_store.close()
 
@@ -293,8 +285,9 @@ def build_router(deps: RouterDeps):
         cache_key = (corpus_id, version, payload.question.strip(), (payload.schema_ or "auto").lower())
         cached = deps.answer_cache.get(cache_key)
         if cached is not None:
-            result = dict(cached)
+            result = copy.deepcopy(cached)
             result["request_id"] = request.state.request_id
+            result["cached"] = True
             return result
         try:
             result = await run_in_threadpool(processor.process_question, payload.question, payload.schema_ or "auto")
@@ -316,10 +309,10 @@ def build_router(deps: RouterDeps):
 
     @router.post("/api/v1/corpora/{corpus_id}/batch-questions")
     async def api_batch_questions(corpus_id: str, payload: BatchRequest, request: Request, _auth=Depends(require_api_key)):
-        check_limits(request, limiters.ask, settings)
         processor, version = await load_processor(corpus_id)
         results = []
         for question in payload.questions:
+            check_limits(request, limiters.ask, settings)
             entry = {"question": question}
             if not question.strip() or len(question) > settings.max_question_chars:
                 entry.update({"status": "invalid_question", "error": "Question must be non-empty and within the length limit"})
@@ -333,6 +326,9 @@ def build_router(deps: RouterDeps):
             except RuntimeError:
                 logger.exception("Batch question failed")
                 entry.update({"status": "provider_error", "error": "Model provider failed"})
+            except Exception:
+                logger.exception("Batch question crashed")
+                entry.update({"status": "internal_error", "error": "Internal error"})
             results.append(entry)
         return {"corpus_id": corpus_id, "corpus_version": version, "request_id": request.state.request_id, "results": results}
 

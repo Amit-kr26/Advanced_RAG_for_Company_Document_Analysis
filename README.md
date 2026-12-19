@@ -116,7 +116,7 @@ Open `http://127.0.0.1:8000/`, upload PDFs, wait for processing to finish, then 
 | `POST /api/v1/ask` | Same, against the most recent corpus |
 | `POST /upload_pdfs/` / `POST /ask_question/` | HTML-fragment adapters for form clients |
 
-`schema` is one of `auto` (inferred from the question), `number`, `name`, `names`, `boolean`, `comparative`. Answers carry `status` (`answered`, `partial`, `not_found`, `invalid_evidence`), `citations` with document, page, chunk ID, quote, and score, plus `corpus_id`, `corpus_version`, and `request_id`. Comparative answers include per-company values, currencies, periods, and exclusion reasons, with the winner selected deterministically.
+`schema` is one of `auto` (inferred from the question), `number`, `name`, `names`, `boolean`, `comparative`, `agent` (bounded multi-hop retrieval loop; comparative questions inside it delegate to the comparative path). Numeric questions may be answered by the deterministic facts SQL path when a single unambiguous table cell matches; those responses carry `path: "facts_sql"`. Answers carry `status` (`answered`, `partial`, `not_found`, `invalid_evidence`), `citations` with document, page, chunk ID, quote, and score, plus `corpus_id`, `corpus_version`, and `request_id`. Comparative answers include per-company values, currencies, periods, and exclusion reasons, with the winner selected deterministically.
 
 JSON endpoints use a single error shape: `{"error": {"code", "message", "request_id"}}`. The HTML-fragment adapters return HTML error fragments instead.
 

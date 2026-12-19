@@ -54,6 +54,9 @@ def run(args):
                         "unanswerable": bool(item.get("unanswerable")),
                         "tolerance": item.get("tolerance", 0.0),
                         "citations": [],
+                        "retrieved": None,
+                        "gold_evidence": item.get("gold_evidence") or [],
+                        "k": item.get("k", 10),
                         "latency_s": latency,
                     }
                 )
@@ -70,7 +73,7 @@ def run(args):
                     "unanswerable": bool(item.get("unanswerable")),
                     "tolerance": item.get("tolerance", 0.0),
                     "citations": body.get("citations") or [],
-                    "retrieved": body.get("retrieval") or [],
+                    "retrieved": None if body.get("path") == "facts_sql" else (body.get("retrieval") or []),
                     "gold_evidence": item.get("gold_evidence") or [],
                     "k": item.get("k", 10),
                     "latency_s": latency,

@@ -1,11 +1,16 @@
 import json
 import logging
+import os
+import re
 import sqlite3
+from decimal import Decimal
 from pathlib import Path
 
-from src.verification import parse_decimal
+from src.verification import CURRENCY_PATTERN, parse_decimal, scale_factor
 
 logger = logging.getLogger(__name__)
+
+SCALE_PATTERN = re.compile(r"\b(thousands|millions|billions|trillions)\b", re.IGNORECASE)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS facts (
@@ -37,6 +42,24 @@ def _cells(row):
     return result
 
 
+def table_unit(context):
+    match = SCALE_PATTERN.search(context or "")
+    if not match:
+        return Decimal(1), None
+    word = match.group(1).lower()
+    return scale_factor(word), word
+
+
+def table_currency(context):
+    match = CURRENCY_PATTERN.search(context or "")
+    if match:
+        return match.group(1).upper()
+    for symbol, code in (("$", "USD"), ("€", "EUR"), ("£", "GBP"), ("₹", "INR"), ("¥", "JPY")):
+        if symbol in (context or ""):
+            return code
+    return None
+
+
 def table_rows(table):
     grid = (((table.get("json") or {}).get("data") or {}).get("grid")) or []
     rows = [_cells(row) for row in grid]
@@ -53,12 +76,10 @@ def table_rows(table):
             if column == 0 or not cell:
                 continue
             value = parse_decimal(cell)
-            if value is None:
+            if value is None or not value.is_finite():
                 continue
-            col_label = header[column] if column < len(header) else ""
-            if not col_label or parse_decimal(col_label) is not None and len(col_label.strip()) == 0:
-                col_label = ""
-            extracted.append((row_label, col_label, cell, str(value)))
+            col_label = header[column].strip() if column < len(header) else ""
+            extracted.append((row_label, col_label, cell, value))
     return extracted
 
 
@@ -70,9 +91,10 @@ def build_facts(parsed_dir, documents, db_path):
     if not report_paths:
         raise ValueError(f"No parsed reports found in {parsed_dir}")
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    if db_path.exists():
-        db_path.unlink()
-    connection = sqlite3.connect(str(db_path))
+    tmp_path = db_path.parent / f".{db_path.name}.{os.getpid()}.tmp"
+    if tmp_path.exists():
+        tmp_path.unlink()
+    connection = sqlite3.connect(str(tmp_path))
     count = 0
     try:
         connection.executescript(SCHEMA)
@@ -84,13 +106,21 @@ def build_facts(parsed_dir, documents, db_path):
                 continue
             with open(report_path, "r", encoding="utf-8") as handle:
                 report = json.load(handle)
+            page_texts = {}
+            for page in (report.get("content") or []):
+                if isinstance(page, dict) and page.get("page") is not None:
+                    page_texts[page["page"]] = str(page.get("text") or "")
             for table in report.get("tables") or []:
                 if not isinstance(table, dict):
                     continue
-                for row_label, col_label, value_raw, value_num in table_rows(table):
+                context = str(table.get("markdown") or "") + "\n" + page_texts.get(table.get("page"), "")[:2000]
+                factor, unit = table_unit(context)
+                currency = table_currency(context)
+                for row_label, col_label, value_raw, value in table_rows(table):
+                    scaled = value * factor
                     connection.execute(
-                        "INSERT INTO facts (document_id, company, doc_year, page, table_id, row_label, col_label, value_raw, value_num) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "INSERT INTO facts (document_id, company, doc_year, page, table_id, row_label, col_label, value_raw, value_num, currency, unit) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (
                             document_id,
                             document.get("company"),
@@ -100,12 +130,15 @@ def build_facts(parsed_dir, documents, db_path):
                             row_label,
                             col_label,
                             value_raw,
-                            value_num,
+                            str(scaled),
+                            currency,
+                            unit,
                         ),
                     )
                     count += 1
         connection.commit()
     finally:
         connection.close()
+    os.replace(tmp_path, db_path)
     logger.info("Extracted %d facts into %s", count, db_path)
     return count

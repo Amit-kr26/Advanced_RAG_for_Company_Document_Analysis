@@ -1,3 +1,4 @@
+import logging
 import re
 import sqlite3
 from pathlib import Path
@@ -6,6 +7,8 @@ from src.llm import LLMClient
 from src.prompts import build_messages, sanitize_chunk_text
 from src.schemas import BooleanExtraction, NameExtraction, NamesExtraction, NumberExtraction
 from src.verification import _period_years, normalize_currency, parse_decimal, question_slots, verify_extraction
+
+logger = logging.getLogger(__name__)
 
 SCHEMA_BY_KIND = {
     "number": NumberExtraction,
@@ -84,6 +87,7 @@ class QuestionsProcessor:
         budget = self.settings.max_context_chars
         separator = "\n\n---\n\n"
         total = 0
+        included_ids = set()
         for chunk in chunks:
             prefix = " ".join(str(chunk.get("context_prefix") or "").split())
             prefix = sanitize_chunk_text(prefix)
@@ -94,7 +98,11 @@ class QuestionsProcessor:
             )
             body = sanitize_chunk_text(chunk.get("text", ""))
             if self.settings.parent_expansion and hasattr(self.retriever, "neighbors"):
-                extra = [item for item in self.retriever.neighbors(chunk) if item.get("text")]
+                extra = [
+                    item
+                    for item in self.retriever.neighbors(chunk)
+                    if item.get("text") and item.get("id") not in included_ids
+                ]
                 if extra:
                     body = body + "\n[adjacent same-page text]\n" + "\n".join(sanitize_chunk_text(item.get("text", "")) for item in extra)
             overhead = len(header) + len("\n<<<UNTRUSTED_DOCUMENT>>>\n") + len("\n<<<END_UNTRUSTED>>>")
@@ -110,6 +118,9 @@ class QuestionsProcessor:
             block = f"{header}\n<<<UNTRUSTED_DOCUMENT>>>\n{body}\n<<<END_UNTRUSTED>>>"
             blocks.append(block)
             used.append(chunk)
+            included_ids.add(chunk.get("chunk_id"))
+            if self.settings.parent_expansion and hasattr(self.retriever, "neighbors"):
+                included_ids.update(item.get("id") for item in self.retriever.neighbors(chunk))
             total += len(block) + (len(separator) if len(blocks) > 1 else 0)
         return separator.join(blocks), used
 
@@ -160,19 +171,47 @@ class QuestionsProcessor:
     def _facts_lookup(self, question):
         if not self.facts_db or not Path(self.facts_db).exists():
             return None
+        from urllib.parse import quote
+
         lowered = _normalize_label(question)
         question_tokens = set(lowered.split())
-        years = question_slots(question)["years"]
+        slots = question_slots(question)
+        years = slots["years"]
         documents = self.retriever.documents
-        named_ids = {doc["document_id"] for doc in documents if _normalize_label(doc.get("company")) and _normalize_label(doc["company"]) in lowered}
-        connection = sqlite3.connect(f"file:{self.facts_db}?mode=ro", uri=True)
-        connection.row_factory = sqlite3.Row
+        named_ids = set()
+        for document in documents:
+            label = _normalize_label(document.get("company"))
+            if label and label in lowered:
+                named_ids.add(document["document_id"])
+        for target in quoted_strings(question):
+            normalized = _normalize_label(target)
+            if not normalized:
+                continue
+            matching = {
+                document["document_id"]
+                for document in documents
+                if _normalize_label(document.get("company"))
+                and (
+                    normalized in _normalize_label(document["company"])
+                    or _normalize_label(document["company"]) in normalized
+                )
+            }
+            if matching:
+                named_ids |= matching
+            else:
+                return None
         try:
-            rows = connection.execute(
-                "SELECT document_id, company, doc_year, page, table_id, row_label, col_label, value_raw, value_num FROM facts"
-            ).fetchall()
-        finally:
-            connection.close()
+            connection = sqlite3.connect(f"file:{quote(str(Path(self.facts_db).resolve()))}?mode=ro", uri=True)
+            connection.row_factory = sqlite3.Row
+            try:
+                rows = connection.execute(
+                    "SELECT document_id, company, doc_year, page, table_id, row_label, col_label, value_raw, value_num, currency FROM facts"
+                ).fetchall()
+            finally:
+                connection.close()
+        except sqlite3.Error:
+            logger.warning("Facts database unreadable; falling back to RAG", exc_info=True)
+            return None
         candidates = []
         for row in rows:
             if named_ids and row["document_id"] not in named_ids:
@@ -186,21 +225,27 @@ class QuestionsProcessor:
             col_tokens = set(_normalize_label(row["col_label"]).split())
             col_coverage = len(col_tokens & question_tokens) / len(col_tokens) if col_tokens else 0.0
             if years:
-                row_years = set(re.findall(r"(?:19|20)\d{2}", f"{row['col_label'] or ''} {row['doc_year'] or ''}"))
-                if not (row_years & years):
+                col_years = set(re.findall(r"(?:19|20)\d{2}", row["col_label"] or ""))
+                if col_years:
+                    if not (col_years & years):
+                        continue
+                elif row["doc_year"] is not None and str(row["doc_year"]) not in years:
+                    continue
+            if slots["currencies"]:
+                row_currency = normalize_currency(row["currency"])
+                if row_currency is None or row_currency not in slots["currencies"]:
                     continue
             candidates.append((coverage, col_coverage, len(row_tokens), row))
         if not candidates:
             return None
         best_key = max((coverage, col_coverage, length) for coverage, col_coverage, length, _row in candidates)
         best = [row for coverage, col_coverage, length, row in candidates if (coverage, col_coverage, length) == best_key]
-        values = {(row["value_num"], row["document_id"], row["page"]) for row in best}
-        distinct_values = {value for value, _document, _page in values}
+        distinct_values = {row["value_num"] for row in best}
         if len(distinct_values) != 1:
             return None
         row = best[0]
         value = parse_decimal(row["value_num"])
-        if value is None:
+        if value is None or not value.is_finite():
             return None
         final = int(value) if value == value.to_integral_value() else float(value)
         document = next((doc for doc in documents if doc["document_id"] == row["document_id"]), {})
@@ -220,7 +265,7 @@ class QuestionsProcessor:
                     "score": None,
                 }
             ],
-            "verification": {"passed": True, "issues": []},
+            "verification": {"passed": True, "issues": [], "method": "facts_sql"},
             "usage": {},
             "comparative": None,
             "retrieval": [],
@@ -278,6 +323,7 @@ class QuestionsProcessor:
                 "verification": {"passed": True, "issues": []},
                 "usage": usage,
                 "comparative": None,
+                "retrieval": retrieval_meta,
             }
         verification = verify_extraction(extraction, used, question)
         cited = None
@@ -584,7 +630,12 @@ class QuestionsProcessor:
         from src.agent import MultiHopAgent
 
         agent = MultiHopAgent(self.llm, self.retriever, max_steps=self.settings.agent_max_steps)
-        gathered = agent.gather(question)
+        try:
+            gathered = agent.gather(question)
+        except ValueError as exc:
+            raise ValueError(f"Agent planning failed: {exc}") from exc
+        except Exception as exc:
+            raise RuntimeError("Agent retrieval failed") from exc
         if not gathered:
             return {
                 "status": "not_found",
@@ -598,10 +649,11 @@ class QuestionsProcessor:
                 "retrieval": [],
                 "path": "agent",
             }
+        if self.reranker is not None and gathered:
+            gathered = self.reranker.rerank(question, gathered, min(len(gathered), 10))
         kind = infer_schema(question)
         if kind == "comparative":
-            result = self._single(question, "number", chunks=gathered)
-        else:
-            result = self._single(question, kind, chunks=gathered)
+            return self._comparative(question)
+        result = self._single(question, kind, chunks=gathered)
         result["path"] = "agent"
         return result

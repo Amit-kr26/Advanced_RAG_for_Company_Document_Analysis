@@ -37,11 +37,14 @@ class MultiHopAgent:
             for query in decision.queries[:2]:
                 if not isinstance(query, str) or not query.strip():
                     continue
+                added = []
                 for chunk in self.retriever.retrieve(query, top_n=self.per_query_top_n):
                     key = (chunk.get("document_id"), chunk.get("chunk_id"))
                     if key in seen:
                         continue
                     seen.add(key)
                     collected.append(chunk)
-                executed.append(f"step {step_index}: {query}")
+                    added.append(chunk)
+                preview = "; ".join(str(chunk.get("text", ""))[:200] for chunk in added[:2]) or "no results"
+                executed.append(f"step {step_index}: {query} -> {preview}")
         return collected
