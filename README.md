@@ -13,6 +13,44 @@ Upload annual-report PDFs, build a searchable corpus, and ask questions that are
 
 Corpora are versioned: each upload builds a new immutable version offline and publishes it atomically, so a failed build never disturbs the previously published corpus.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    U[Upload PDFs] --> V[Versioned corpus dir]
+    V --> P[Docling parse]
+    P --> M[Merge page text]
+    M --> C[Table and heading aware chunks]
+    C --> F[Facts SQLite]
+    C --> E[Embeddings FAISS or Qdrant]
+    E --> R[Hybrid dense plus BM25 RRF]
+    R --> X[Optional reranker]
+    X --> A[Answer path: facts SQL, one-shot extraction, agent loop]
+    A --> K[Deterministic verification]
+    K --> O[Answer with citations and usage]
+```
+
+## Design decisions
+
+| Decision | Alternative | Why | Cost |
+|---|---|---|---|
+| Versioned corpus dirs with atomic pointer swap | Replace files in place | Failed builds never disturb the published corpus; rollback is a pointer move | Extra disk per version |
+| Per-document FAISS files plus chunk manifests | One merged index | Simple, inspectable, per-document rebuilds; fine at demo scale | Linear scan across documents at query time |
+| Hybrid dense + BM25 with RRF | Dense only | Financial questions hinge on exact numbers and names that dense embeddings blur | Slightly more memory per corpus |
+| Evidence-carrying extraction + deterministic verification | Trust the LLM output | Quotes, pages, scale arithmetic, currency and period are checked in code before an answer is accepted | Stricter answers, occasional rejections |
+| Per-company comparative extraction with a code-side winner | One LLM comparison call | Values cannot be swapped across companies; ties and currency mismatches become explicit | N model calls per comparison |
+| Structured facts SQL path before the LLM | Always RAG | Exact table cells answer deterministically and auditably | Heuristic metric matching; falls back when ambiguous |
+| Provider-generic LLM client via env | Provider-specific SDK branches | Any OpenAI-compatible endpoint works without code changes | Assumes OpenAI-compatible API shape |
+| Single-process job runner | Queue and workers | Honest for a local deployment; no Redis dependency | No multi-worker support; documented |
+
+## Limitations
+
+- Single-process job registry and rate limiters; multi-worker or multi-replica deployments are not supported.
+- English-only financial documents; OCR quality on scanned PDFs is not surfaced per page.
+- Per-document FAISS files are scanned linearly across documents.
+- The context budget is measured in characters, not model tokens.
+- The Docling pin is old; upgrading requires re-validating parsing on real reports.
+
 ## Setup
 
 Requires Python 3.11 or 3.12 (pinned dependencies do not yet support newer versions).

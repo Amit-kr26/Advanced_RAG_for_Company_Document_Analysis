@@ -7,6 +7,8 @@ const elements = {
   fileInput: document.getElementById("file-input"),
   fileList: document.getElementById("file-list"),
   uploadBtn: document.getElementById("upload-btn"),
+  addVersionBtn: document.getElementById("add-version-btn"),
+  deleteCorpusBtn: document.getElementById("delete-corpus-btn"),
   jobStatus: document.getElementById("job-status"),
   questionForm: document.getElementById("question-form"),
   questionInput: document.getElementById("question-input"),
@@ -172,19 +174,19 @@ async function pollJob(jobId, corpusId) {
   throw new Error("Processing timed out waiting for completion");
 }
 
-async function handleUpload() {
+async function submitFiles(targetUrl, button) {
   if (!selectedFiles.length) {
     setStatus(elements.jobStatus, "Select at least one PDF first.", true);
     elements.fileInput.focus();
     return;
   }
-  elements.uploadBtn.disabled = true;
+  button.disabled = true;
   try {
     const form = new FormData();
     for (const file of selectedFiles) {
       form.append("files", file);
     }
-    const created = await apiJson("/api/v1/corpora", {
+    const created = await apiJson(targetUrl, {
       method: "POST",
       headers: apiHeaders(),
       body: form,
@@ -197,7 +199,45 @@ async function handleUpload() {
   } catch (err) {
     setStatus(elements.jobStatus, err.message, true);
   } finally {
-    elements.uploadBtn.disabled = false;
+    button.disabled = false;
+  }
+}
+
+async function handleUpload() {
+  await submitFiles("/api/v1/corpora", elements.uploadBtn);
+}
+
+async function handleAddVersion() {
+  const corpusId = elements.corpusSelect.value;
+  if (!corpusId) {
+    setStatus(elements.jobStatus, "Select a corpus first.", true);
+    return;
+  }
+  await submitFiles(`/api/v1/corpora/${encodeURIComponent(corpusId)}/versions`, elements.addVersionBtn);
+}
+
+async function handleDeleteCorpus() {
+  const corpusId = elements.corpusSelect.value;
+  if (!corpusId) {
+    setStatus(elements.jobStatus, "Select a corpus first.", true);
+    return;
+  }
+  if (!window.confirm(`Delete corpus ${corpusId} and all of its versions?`)) {
+    return;
+  }
+  elements.deleteCorpusBtn.disabled = true;
+  try {
+    await apiJson(`/api/v1/corpora/${encodeURIComponent(corpusId)}`, {
+      method: "DELETE",
+      headers: apiHeaders(),
+    });
+    setStatus(elements.jobStatus, "Corpus deleted.", false);
+    elements.answer.textContent = "";
+    await loadCorpora();
+  } catch (err) {
+    setStatus(elements.jobStatus, err.message, true);
+  } finally {
+    elements.deleteCorpusBtn.disabled = false;
   }
 }
 
@@ -383,6 +423,8 @@ function init() {
     loadCorpora(elements.corpusSelect.value || undefined).catch((err) => setStatus(elements.jobStatus, err.message, true));
   });
   elements.uploadBtn.addEventListener("click", handleUpload);
+  elements.addVersionBtn.addEventListener("click", handleAddVersion);
+  elements.deleteCorpusBtn.addEventListener("click", handleDeleteCorpus);
   elements.questionForm.addEventListener("submit", handleAsk);
   loadCorpora().catch((err) => setStatus(elements.jobStatus, err.message, true));
 }
