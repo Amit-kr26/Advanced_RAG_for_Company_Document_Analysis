@@ -8,10 +8,6 @@ import uuid
 from tabulate import tabulate
 from pathlib import Path
 from typing import Iterable, List
-from docling.backend.docling_parse_v2_backend import DoclingParseV2DocumentBackend
-from docling.datamodel.base_models import ConversionStatus
-from docling.datamodel.document import ConversionResult
-
 _log = logging.getLogger(__name__)
 
 _CONVERTERS = {}
@@ -41,14 +37,15 @@ def _process_chunk(pdf_paths, pdf_backend, output_dir):
 class PDFParser:
     def __init__(
         self,
-        pdf_backend=DoclingParseV2DocumentBackend,
+        pdf_backend=None,
         output_dir: Path = Path("./parsed_pdfs"),
     ):
         self.pdf_backend = pdf_backend
         self.output_dir = Path(output_dir)
         self.doc_converter = None
 
-    def _create_document_converter(self) -> "DocumentConverter":
+    def _create_document_converter(self):
+        from docling.backend.docling_parse_v2_backend import DoclingParseV2DocumentBackend
         from docling.document_converter import DocumentConverter, FormatOption
         from docling.datamodel.pipeline_options import PdfPipelineOptions, TableFormerMode, EasyOcrOptions
         from docling.datamodel.base_models import InputFormat
@@ -60,6 +57,8 @@ class PDFParser:
         pipeline_options.do_table_structure = True
         pipeline_options.table_structure_options.do_cell_matching = True
         pipeline_options.table_structure_options.mode = TableFormerMode.ACCURATE
+        if self.pdf_backend is None:
+            self.pdf_backend = DoclingParseV2DocumentBackend
         format_options = {
             InputFormat.PDF: FormatOption(
                 pipeline_cls=StandardPdfPipeline,
@@ -72,13 +71,14 @@ class PDFParser:
             _CONVERTERS[cache_key] = DocumentConverter(format_options=format_options)
         return _CONVERTERS[cache_key]
 
-    def convert_documents(self, input_doc_paths: List[Path]) -> Iterable[ConversionResult]:
+    def convert_documents(self, input_doc_paths: List[Path]) -> Iterable:
         if self.doc_converter is None:
             self.doc_converter = self._create_document_converter()
         conv_results = self.doc_converter.convert_all(source=input_doc_paths)
         return conv_results
     
-    def process_documents(self, conv_results: Iterable[ConversionResult]):
+    def process_documents(self, conv_results: Iterable):
+        from docling.datamodel.base_models import ConversionStatus
         if self.output_dir is not None:
             self.output_dir.mkdir(parents=True, exist_ok=True)
         success_count = 0

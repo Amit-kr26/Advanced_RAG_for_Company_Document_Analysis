@@ -1,0 +1,132 @@
+import hmac
+import logging
+import threading
+import time
+import uuid
+from collections import deque
+
+from fastapi import Header, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+logger = logging.getLogger(__name__)
+
+
+class AppError(Exception):
+    def __init__(self, status_code, code, message):
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+
+
+class RateLimiter:
+    def __init__(self, per_minute):
+        self.per_minute = per_minute
+        self.hits = {}
+        self.lock = threading.Lock()
+
+    def check(self, key):
+        now = time.monotonic()
+        with self.lock:
+            if len(self.hits) > 10000:
+                stale = [name for name, queue in self.hits.items() if not queue or now - queue[-1] > 60]
+                for name in stale:
+                    del self.hits[name]
+            queue = self.hits.setdefault(key, deque())
+            while queue and now - queue[0] > 60:
+                queue.popleft()
+            if len(queue) >= self.per_minute:
+                raise AppError(429, "rate_limited", "Rate limit exceeded")
+            queue.append(now)
+
+
+class RateLimiters:
+    def __init__(self, settings):
+        per_minute = settings.rate_limit_per_minute
+        self.ask = RateLimiter(per_minute)
+        self.upload = RateLimiter(max(1, per_minute // 6))
+        self.poll = RateLimiter(per_minute * 5)
+        self.auth = RateLimiter(per_minute)
+
+
+def problem(request, status_code, code, message):
+    request_id = getattr(request.state, "request_id", None) if request is not None else None
+    return JSONResponse(
+        status_code=status_code,
+        content={"error": {"code": code, "message": message, "request_id": request_id}},
+    )
+
+
+def client_key(request, settings):
+    if settings.trust_proxy:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def check_limits(request, limiter, settings):
+    limiter.check(client_key(request, settings))
+
+
+def require_api_key_factory(settings, limiters):
+    def require_api_key(request: Request, x_api_key: str | None = Header(default=None)):
+        limiters.auth.check(client_key(request, settings))
+        if settings.api_key and not hmac.compare_digest(x_api_key or "", settings.api_key):
+            raise AppError(401, "unauthorized", "Missing or invalid API key")
+
+    return require_api_key
+
+
+def security_headers(response, request_id):
+    response.headers["X-Request-Id"] = request_id
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    return response
+
+
+def install(app, settings):
+    @app.exception_handler(AppError)
+    async def app_error_handler(request, exc):
+        return problem(request, exc.status_code, exc.code, exc.message)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error_handler(request, exc):
+        first = exc.errors()[0] if exc.errors() else {}
+        message = str(first.get("msg") or "Invalid request")
+        return problem(request, 422, "validation_error", message)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error_handler(request, exc):
+        return problem(request, exc.status_code, "http_error", str(exc.detail))
+
+    @app.exception_handler(Exception)
+    async def unhandled_error_handler(request, exc):
+        logger.exception("Unhandled error")
+        return problem(request, 500, "internal_error", "Internal server error")
+
+    @app.middleware("http")
+    async def request_middleware(request, call_next):
+        request.state.request_id = uuid.uuid4().hex
+        upload_paths = request.url.path.startswith("/api/v1/corpora") or request.url.path == "/upload_pdfs/"
+        ask_paths = request.url.path in ("/api/v1/ask", "/ask_question/") or (
+            request.url.path.startswith("/api/v1/corpora/") and request.url.path.endswith("/questions")
+        )
+        if request.method == "POST" and (upload_paths or ask_paths):
+            if "chunked" in request.headers.get("transfer-encoding", "").lower():
+                return security_headers(
+                    problem(request, 411, "length_required", "Chunked request bodies are not accepted; send a Content-Length"),
+                    request.state.request_id,
+                )
+            content_length = request.headers.get("content-length", "")
+            limit = settings.max_total_bytes + 16 * 1024 * 1024 if upload_paths else settings.max_question_chars * 16 + 65536
+            if content_length.isdigit():
+                if len(content_length) > 18 or int(content_length) > limit:
+                    return security_headers(problem(request, 413, "body_too_large", "Request body too large"), request.state.request_id)
+        response = await call_next(request)
+        return security_headers(response, request.state.request_id)
