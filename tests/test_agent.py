@@ -138,3 +138,42 @@ def test_agentic_no_evidence(settings, documents):
     assert result["path"] == "agent"
     assert result["status"] == "not_found"
     assert result["final_answer"] == "N/A"
+
+
+def test_agentic_comparative_delegates_to_comparative(settings, documents):
+    from src.questions_processing import QuestionsProcessor
+
+    def extraction(document_id, company, value, quote):
+        return NumberExtraction(
+            status="answered",
+            document_id=document_id,
+            chunk_id=f"{document_id}-c1",
+            page=5,
+            quote=quote,
+            reasoning_summary="found",
+            company=company,
+            metric="revenue",
+            value_raw=str(value),
+            value_normalized=str(value),
+            scale=None,
+            currency=None,
+            fiscal_period=None,
+            final_answer=value,
+        )
+
+    llm = ScriptedLLM(
+        [
+            AgentStep(action="retrieve", queries=["revenue"], reasoning="search"),
+            AgentStep(action="answer", queries=[], reasoning="done"),
+        ],
+        [
+            extraction("apple1", "Apple", 100, "Apple revenue 100"),
+            extraction("msft1", "Microsoft", 200, "Microsoft revenue 200"),
+        ],
+    )
+    retriever = FakeRetriever(documents, {"apple1": "Apple revenue 100", "msft1": "Microsoft revenue 200"})
+    processor = QuestionsProcessor(settings, retriever, llm)
+    result = processor.process_question('Which company had higher revenue, "Apple" or "Microsoft"?', "agent")
+    assert result["schema"] == "comparative"
+    assert result["final_answer"] == "Microsoft"
+    assert result["comparative"]["comparison_complete"] is True
