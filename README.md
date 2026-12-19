@@ -94,6 +94,17 @@ curl -s -H 'Content-Type: application/json' \
   http://127.0.0.1:8000/api/v1/corpora/$CORPUS_ID/questions
 ```
 
+## Evaluation
+
+`eval/run_eval.py` scores a running server against a golden set (JSONL, one item per line):
+`{"question": ..., "schema": "number", "gold_answer": 1234, "gold_pages": [12], "unanswerable": false, "tolerance": 0.01}`.
+
+```bash
+python eval/run_eval.py --corpus-id <id> --golden eval/golden.jsonl --out eval/results.md
+```
+
+It reports per schema: answered rate, accuracy (numeric tolerance or list equality), abstention accuracy on unanswerable items, citation accuracy against gold pages, and p50 latency.
+
 ## Layout
 
 - `app.py` — FastAPI app, corpus/job/question endpoints, streaming uploads, auth and rate limiting

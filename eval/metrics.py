@@ -1,0 +1,124 @@
+from decimal import Decimal, InvalidOperation
+
+
+def parse_number(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return Decimal(str(value))
+    if value is None:
+        return None
+    text = str(value).strip().replace(",", "").replace("$", "").replace("%", "").replace("(", "-").replace(")", "")
+    if not text:
+        return None
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        return None
+
+
+def exact_match(predicted, gold, tolerance=0.0):
+    if isinstance(gold, list) or isinstance(predicted, list):
+        if not isinstance(gold, list) or not isinstance(predicted, list):
+            return False
+        normalized_pred = sorted(str(item).strip().lower() for item in predicted)
+        normalized_gold = sorted(str(item).strip().lower() for item in gold)
+        return normalized_pred == normalized_gold
+    if predicted == gold:
+        return True
+    pred_num = parse_number(predicted)
+    gold_num = parse_number(gold)
+    if pred_num is None or gold_num is None:
+        if isinstance(predicted, str) and isinstance(gold, str):
+            return predicted.strip().lower() == gold.strip().lower()
+        return False
+    if tolerance == 0.0 or gold_num == 0:
+        return pred_num == gold_num
+    return abs(pred_num - gold_num) / abs(gold_num) <= Decimal(str(tolerance))
+
+
+def citation_hit(citations, gold_pages):
+    if not gold_pages:
+        return None
+    cited_pages = set()
+    for citation in citations or []:
+        page = citation.get("page") if isinstance(citation, dict) else None
+        if isinstance(page, int):
+            cited_pages.add(page)
+    return bool(cited_pages & {int(page) for page in gold_pages})
+
+
+def summarize(records):
+    by_schema = {}
+    for record in records:
+        schema = record.get("schema") or "auto"
+        stats = by_schema.setdefault(
+            schema,
+            {
+                "total": 0,
+                "answered": 0,
+                "correct": 0,
+                "abstention_correct": 0,
+                "abstention_total": 0,
+                "citation_hits": 0,
+                "citation_total": 0,
+                "latencies": [],
+            },
+        )
+        stats["total"] += 1
+        status = record.get("status")
+        if status in ("answered", "partial"):
+            stats["answered"] += 1
+        if record.get("unanswerable"):
+            stats["abstention_total"] += 1
+            if status == "not_found":
+                stats["abstention_correct"] += 1
+        else:
+            if exact_match(record.get("predicted"), record.get("gold"), record.get("tolerance", 0.0)):
+                stats["correct"] += 1
+        hit = citation_hit(record.get("citations"), record.get("gold_pages"))
+        if hit is not None:
+            stats["citation_total"] += 1
+            if hit:
+                stats["citation_hits"] += 1
+        if isinstance(record.get("latency_s"), (int, float)):
+            stats["latencies"].append(float(record["latency_s"]))
+    summary = {}
+    for schema, stats in by_schema.items():
+        answerable = stats["total"] - stats["abstention_total"]
+        latencies = sorted(stats["latencies"])
+        p50 = latencies[len(latencies) // 2] if latencies else None
+        summary[schema] = {
+            "total": stats["total"],
+            "answerable": answerable,
+            "answered_rate": stats["answered"] / stats["total"] if stats["total"] else 0.0,
+            "accuracy": stats["correct"] / answerable if answerable else None,
+            "abstention_accuracy": stats["abstention_correct"] / stats["abstention_total"] if stats["abstention_total"] else None,
+            "citation_accuracy": stats["citation_hits"] / stats["citation_total"] if stats["citation_total"] else None,
+            "p50_latency_s": p50,
+        }
+    return summary
+
+
+def to_markdown(summary):
+    lines = [
+        "| Schema | Total | Answerable | Answered rate | Accuracy | Abstention acc. | Citation acc. | p50 latency (s) |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for schema, stats in summary.items():
+        def fmt(value, pattern="{:.2f}"):
+            return "-" if value is None else pattern.format(value)
+
+        lines.append(
+            "| {schema} | {total} | {answerable} | {answered} | {accuracy} | {abstention} | {citation} | {latency} |".format(
+                schema=schema,
+                total=stats["total"],
+                answerable=stats["answerable"],
+                answered=fmt(stats["answered_rate"]),
+                accuracy=fmt(stats["accuracy"]),
+                abstention=fmt(stats["abstention_accuracy"]),
+                citation=fmt(stats["citation_accuracy"]),
+                latency=fmt(stats["p50_latency_s"]),
+            )
+        )
+    return "\n".join(lines)
