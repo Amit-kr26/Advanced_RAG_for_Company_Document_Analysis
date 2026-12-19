@@ -28,6 +28,8 @@ def create_app(settings, store=None, llm_client=None, pipeline_factory=None, pro
 
     @asynccontextmanager
     async def lifespan(_app):
+        jobs.bind_loop_primitives()
+        cache.bind_loop_primitives()
         await run_in_threadpool(jobs.recover_interrupted)
         yield
 

@@ -25,6 +25,9 @@ class ProcessorCache:
         self.processor_factory = processor_factory
         self.cache = {}
         self.lock = threading.Lock()
+        self.load_lock = None
+
+    def bind_loop_primitives(self):
         self.load_lock = asyncio.Lock()
 
     async def get(self, corpus_id):
@@ -193,7 +196,8 @@ def build_router(deps: RouterDeps):
                 jobs.jobs.pop(job_id, None)
         if tasks:
             await asyncio.gather(*(asyncio.wait_for(asyncio.shield(task), timeout=30) for task in tasks), return_exceptions=True)
-        deps.cache.evict(corpus_id)
+        async with deps.cache.load_lock:
+            deps.cache.evict(corpus_id)
         await run_in_threadpool(store.delete, corpus_id)
         return {"deleted": True, "corpus_id": corpus_id}
 
