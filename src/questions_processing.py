@@ -13,7 +13,7 @@ SCHEMA_BY_KIND = {
     "names": NamesExtraction,
     "boolean": BooleanExtraction,
 }
-VALID_SCHEMAS = set(SCHEMA_BY_KIND) | {"comparative", "auto"}
+VALID_SCHEMAS = set(SCHEMA_BY_KIND) | {"comparative", "auto", "agent"}
 
 MIN_DIRECTION_WORDS = ("lowest", "smallest", "least", "minimum", "fewest", "lower", "less", "smaller")
 MAX_DIRECTION_WORDS = ("highest", "largest", "maximum", "greatest", "more", "higher", "bigger", "most")
@@ -223,15 +223,16 @@ class QuestionsProcessor:
             "path": "facts_sql",
         }
 
-    def _single(self, question, kind):
-        if kind == "number":
+    def _single(self, question, kind, chunks=None):
+        if kind == "number" and chunks is None:
             fact_answer = self._facts_lookup(question)
             if fact_answer is not None:
                 return fact_answer
-        try:
-            chunks = self._retrieve(question, 10)
-        except Exception as exc:
-            raise RuntimeError("Retrieval failed") from exc
+        if chunks is None:
+            try:
+                chunks = self._retrieve(question, 10)
+            except Exception as exc:
+                raise RuntimeError("Retrieval failed") from exc
         retrieval_meta = self._retrieval_meta(chunks)
         if not self._gate_passes(chunks):
             return {
@@ -568,7 +569,35 @@ class QuestionsProcessor:
         requested = (schema or "auto").strip().lower()
         if requested not in VALID_SCHEMAS:
             raise ValueError(f"Unsupported schema {schema!r}")
+        if requested == "agent":
+            return self._agentic(question)
         kind = infer_schema(question) if requested == "auto" else requested
         if kind == "comparative":
             return self._comparative(question)
         return self._single(question, kind)
+
+    def _agentic(self, question):
+        from src.agent import MultiHopAgent
+
+        agent = MultiHopAgent(self.llm, self.retriever, max_steps=self.settings.agent_max_steps)
+        gathered = agent.gather(question)
+        if not gathered:
+            return {
+                "status": "not_found",
+                "schema": "agent",
+                "final_answer": "N/A",
+                "reasoning_summary": "The retrieval loop found no evidence.",
+                "citations": [],
+                "verification": {"passed": False, "issues": ["no_relevant_evidence"]},
+                "usage": {},
+                "comparative": None,
+                "retrieval": [],
+                "path": "agent",
+            }
+        kind = infer_schema(question)
+        if kind == "comparative":
+            result = self._single(question, "number", chunks=gathered)
+        else:
+            result = self._single(question, kind, chunks=gathered)
+        result["path"] = "agent"
+        return result

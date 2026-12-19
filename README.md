@@ -74,6 +74,7 @@ Open `http://127.0.0.1:8000/`, upload PDFs, wait for processing to finish, then 
 | `DELETE /api/v1/corpora/{corpus_id}` | Delete a corpus and all its versions |
 | `GET /api/v1/jobs/{job_id}` | Build job status and stage (`queued`, `parsing`, `merging`, `chunking`, `embedding`, `ready`, `failed`) |
 | `POST /api/v1/corpora/{corpus_id}/questions` | JSON `{question, schema?}` → `{status, schema, final_answer, reasoning_summary, citations, verification, comparative, usage}` |
+| `POST /api/v1/corpora/{corpus_id}/batch-questions` | JSON `{questions: [..], schema?}` → per-question results (max 50) |
 | `POST /api/v1/ask` | Same, against the most recent corpus |
 | `POST /upload_pdfs/` / `POST /ask_question/` | HTML-fragment adapters for form clients |
 

@@ -216,3 +216,19 @@ def test_processor_cache_evicted_on_delete(settings):
         assert client.post(base, json={"question": "hi"}).status_code == 200
         assert client.delete(f"/api/v1/corpora/{created['corpus_id']}").status_code == 200
         assert client.post(base, json={"question": "hi"}).status_code == 404
+
+
+def test_batch_questions(settings):
+    client, _store = make_client(settings)
+    with client:
+        created = client.post("/api/v1/corpora", files={"files": ("report.pdf", b"%PDF-1.4 fake", "application/pdf")}).json()
+        wait_for_job(client, created["job_id"])
+        base = f"/api/v1/corpora/{created['corpus_id']}/batch-questions"
+        response = client.post(base, json={"questions": ["What was revenue?", "bad", "boom", ""]})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["corpus_version"] == 1
+        statuses = [item["status"] for item in body["results"]]
+        assert statuses == ["answered", "invalid_question", "provider_error", "invalid_question"]
+        assert body["results"][0]["final_answer"] == 42
+        assert client.post(base, json={"questions": []}).status_code == 422

@@ -91,6 +91,7 @@ class Settings:
     trust_proxy: bool
     reranker: str
     rerank_candidates: int
+    agent_max_steps: int
     vector_store: str
     qdrant_url: str
     qdrant_path: str
@@ -173,6 +174,7 @@ class Settings:
             trust_proxy=_env_str("TRUST_PROXY", "").lower() in ("1", "true", "yes"),
             reranker=_env_str("RERANKER", "none").lower(),
             rerank_candidates=_env_int("RERANK_CANDIDATES", 50, minimum=1),
+            agent_max_steps=_env_int("AGENT_MAX_STEPS", 3, minimum=1, maximum=8),
             vector_store=_env_str("VECTOR_STORE", "faiss").lower(),
             qdrant_url=_env_str("QDRANT_URL", ""),
             qdrant_path=_env_str("QDRANT_PATH", ""),

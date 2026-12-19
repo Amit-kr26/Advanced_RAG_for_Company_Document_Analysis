@@ -124,6 +124,12 @@ def build_router(deps: RouterDeps):
         schema_: str | None = Field(default=None, alias="schema")
         corpus_id: str | None = None
 
+    class BatchRequest(BaseModel):
+        model_config = {"populate_by_name": True}
+
+        questions: list[str] = Field(min_length=1, max_length=50)
+        schema_: str | None = Field(default=None, alias="schema")
+
     async def list_corpora_async():
         return await run_in_threadpool(store.list_corpora)
 
@@ -236,15 +242,18 @@ def build_router(deps: RouterDeps):
             raise AppError(404, "job_not_found", "Job not found")
         return record
 
-    async def ask_corpus(corpus_id: str, payload: QuestionRequest, request: Request):
+    async def load_processor(corpus_id: str):
         try:
-            processor, version = await deps.cache.get(corpus_id)
+            return await deps.cache.get(corpus_id)
         except (ValueError, OSError):
             logger.exception("Corpus loading failed")
             raise AppError(502, "corpus_load_failed", "Corpus could not be loaded") from None
         except RuntimeError:
             logger.exception("Corpus loading failed")
             raise AppError(502, "provider_error", "Corpus loading failed") from None
+
+    async def ask_corpus(corpus_id: str, payload: QuestionRequest, request: Request):
+        processor, version = await load_processor(corpus_id)
         try:
             result = await run_in_threadpool(processor.process_question, payload.question, payload.schema_ or "auto")
         except ValueError as exc:
@@ -261,6 +270,28 @@ def build_router(deps: RouterDeps):
     async def api_ask(corpus_id: str, payload: QuestionRequest, request: Request, _auth=Depends(require_api_key)):
         check_limits(request, limiters.ask, settings)
         return await ask_corpus(corpus_id, payload, request)
+
+    @router.post("/api/v1/corpora/{corpus_id}/batch-questions")
+    async def api_batch_questions(corpus_id: str, payload: BatchRequest, request: Request, _auth=Depends(require_api_key)):
+        check_limits(request, limiters.ask, settings)
+        processor, version = await load_processor(corpus_id)
+        results = []
+        for question in payload.questions:
+            entry = {"question": question}
+            if not question.strip() or len(question) > settings.max_question_chars:
+                entry.update({"status": "invalid_question", "error": "Question must be non-empty and within the length limit"})
+                results.append(entry)
+                continue
+            try:
+                answer = await run_in_threadpool(processor.process_question, question, payload.schema_ or "auto")
+                entry.update(answer)
+            except ValueError as exc:
+                entry.update({"status": "invalid_question", "error": str(exc)})
+            except RuntimeError:
+                logger.exception("Batch question failed")
+                entry.update({"status": "provider_error", "error": "Model provider failed"})
+            results.append(entry)
+        return {"corpus_id": corpus_id, "corpus_version": version, "request_id": request.state.request_id, "results": results}
 
     @router.post("/api/v1/ask")
     async def api_ask_latest(payload: QuestionRequest, request: Request, _auth=Depends(require_api_key)):
