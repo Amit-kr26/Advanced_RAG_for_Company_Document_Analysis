@@ -3,11 +3,11 @@ import logging
 import re
 from pathlib import Path
 
-import faiss
 import numpy as np
 from rank_bm25 import BM25Okapi
 
 from src.llm import LLMClient
+from src.retrieval.index_store import FaissIndexStore
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +26,7 @@ def tokenize(text):
 
 
 class VectorRetriever:
-    def __init__(self, settings, vector_dir, chunked_dir, documents, llm_client=None):
+    def __init__(self, settings, vector_dir, chunked_dir, documents, llm_client=None, index_store=None):
         self.settings = settings
         self.llm = llm_client if llm_client is not None else LLMClient(settings)
         self.documents = list(documents)
@@ -34,42 +34,38 @@ class VectorRetriever:
         self.chunks = []
         vector_dir = Path(vector_dir)
         chunked_dir = Path(chunked_dir)
+        self.index_store = index_store if index_store is not None else FaissIndexStore(vector_dir)
         if not self.documents:
             raise ValueError("No documents provided to retriever")
         for document in self.documents:
             document_id = document["document_id"]
             chunk_path = chunked_dir / f"{document_id}.json"
-            ids_path = vector_dir / f"{document_id}.ids.json"
-            faiss_path = vector_dir / f"{document_id}.faiss"
-            for required in (chunk_path, ids_path, faiss_path):
-                if not required.exists():
-                    raise ValueError(f"Missing index artifact for document {document_id}: {required.name}")
+            if not chunk_path.exists():
+                raise ValueError(f"Missing index artifact for document {document_id}: {chunk_path.name}")
             with open(chunk_path, "r", encoding="utf-8") as handle:
                 report = json.load(handle)
             chunks = (report.get("content") or {}).get("chunks") or []
-            with open(ids_path, "r", encoding="utf-8") as handle:
-                ids_manifest = json.load(handle)
-            index = faiss.read_index(str(faiss_path))
+            stored = self.index_store.open(document_id)
             chunk_ids = [chunk.get("id") for chunk in chunks]
-            if ids_manifest.get("chunk_ids") != chunk_ids:
+            if stored.chunk_ids != chunk_ids:
                 raise RuntimeError(f"Chunk id mismatch for document {document_id}")
-            if int(ids_manifest.get("chunk_count") or -1) != len(chunks):
+            if stored.chunk_count != len(chunks):
                 raise RuntimeError(f"Chunk count mismatch for document {document_id}")
-            if index.ntotal != len(chunks):
+            if stored.count != len(chunks):
                 raise RuntimeError(f"Vector count mismatch for document {document_id}")
-            if ids_manifest.get("embedding_model") != settings.embedding_model:
+            if stored.embedding_model != settings.embedding_model:
                 raise RuntimeError(
-                    f"Embedding model mismatch for document {document_id}: index uses {ids_manifest.get('embedding_model')}, settings use {settings.embedding_model}"
+                    f"Embedding model mismatch for document {document_id}: index uses {stored.embedding_model}, settings use {settings.embedding_model}"
                 )
-            if int(ids_manifest.get("embedding_dimensions") or -1) != int(index.d):
+            if stored.embedding_dimensions != stored.dimensions:
                 raise RuntimeError(f"Embedding dimension mismatch for document {document_id}")
-            if settings.embedding_dimensions is not None and int(index.d) != int(settings.embedding_dimensions):
+            if settings.embedding_dimensions is not None and stored.dimensions != int(settings.embedding_dimensions):
                 raise RuntimeError(
-                    f"Embedding dimensions {index.d} do not match configured {settings.embedding_dimensions} for document {document_id}"
+                    f"Embedding dimensions {stored.dimensions} do not match configured {settings.embedding_dimensions} for document {document_id}"
                 )
             start = len(self.chunks)
             self.entries.append(
-                {"document": document, "chunks": chunks, "index": index, "start": start}
+                {"document": document, "chunks": chunks, "index": stored, "start": start}
             )
             self.chunks.extend(chunks)
         tokenized = []
@@ -87,22 +83,17 @@ class VectorRetriever:
         logger.info("Loaded %d documents and %d chunks", len(self.documents), len(self.chunks))
 
     def _dense_candidates(self, query_vector, document_ids, candidate_n):
-        vector = np.array([query_vector], dtype=np.float32)
-        faiss.normalize_L2(vector)
         results = []
         for entry in self.entries:
             document = entry["document"]
             if document_ids is not None and document["document_id"] not in document_ids:
                 continue
             index = entry["index"]
-            k = min(candidate_n, int(index.ntotal))
+            k = min(candidate_n, index.count)
             if k <= 0:
                 continue
-            scores, positions = index.search(vector, k)
-            for score, position in zip(scores[0].tolist(), positions[0].tolist()):
-                if position < 0:
-                    continue
-                results.append((float(score), entry["start"] + int(position)))
+            for score, position in index.search(query_vector, k):
+                results.append((score, entry["start"] + position))
         results.sort(key=lambda item: item[0], reverse=True)
         return results[:candidate_n]
 
