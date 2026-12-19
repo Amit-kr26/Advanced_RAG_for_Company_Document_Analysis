@@ -8,7 +8,8 @@ import faiss
 
 from src.ingestion import VectorDBIngestor
 from src.parsed_reports_merging import PageTextPreparation
-from src.pdf_parsing import PDFParser, _file_sha256
+from src.parsing.pdf import PdfParser
+from src.pdf_parsing import _file_sha256
 from src.text_splitter import TextSplitter
 
 logger = logging.getLogger(__name__)
@@ -78,12 +79,8 @@ class Pipeline:
             directory.mkdir(parents=True, exist_ok=True)
         report("parsing")
         logger.info("Parsing %d PDFs", len(pdf_files))
-        parser = PDFParser(output_dir=parsed_dir)
-        parser.parse_and_export_parallel(
-            input_doc_paths=pdf_files,
-            optimal_workers=self.settings.parse_workers,
-            chunk_size=self.settings.parse_batch_size,
-        )
+        parser = PdfParser(workers=self.settings.parse_workers, batch_size=self.settings.parse_batch_size)
+        parser.parse(pdf_files, parsed_dir)
         parsed_files = self._json_files(parsed_dir)
         if len(parsed_files) != len(pdf_files):
             raise RuntimeError(f"Parsed {len(parsed_files)} of {len(pdf_files)} PDFs")

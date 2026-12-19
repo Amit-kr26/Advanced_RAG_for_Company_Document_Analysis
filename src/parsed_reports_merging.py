@@ -168,13 +168,10 @@ class PageTextPreparation:
 
     def _apply_formatting_rules(self, blocks, tables_by_id):
         page_header_in_first_3 = False
-        section_header_in_first_3 = False
         for blk in blocks[:3]:
             blk_type = blk.get("type") if isinstance(blk, dict) else None
             if blk_type == "page_header":
                 page_header_in_first_3 = True
-            if blk_type == "section_header":
-                section_header_in_first_3 = True
         final_blocks = []
         first_section_header_index = 0
         i = 0

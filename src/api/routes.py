@@ -3,7 +3,6 @@ import html
 import logging
 import threading
 from dataclasses import dataclass
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
