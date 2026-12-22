@@ -1,6 +1,7 @@
 import logging
 import re
 import sqlite3
+from contextvars import ContextVar
 from pathlib import Path
 
 from src.llm import LLMClient
@@ -23,6 +24,22 @@ MAX_DIRECTION_WORDS = ("highest", "largest", "maximum", "greatest", "more", "hig
 SUPERLATIVE_WORDS = ("lowest", "smallest", "least", "minimum", "fewest", "highest", "largest", "maximum", "greatest", "most")
 BOOLEAN_STARTERS = ("did", "does", "is", "are", "was", "were", "has", "have", "had", "can", "could", "will", "would")
 
+# Question words that need not appear in a table's row or column label.
+FILLER_WORDS = frozenset(
+    "a about amount an and are as at by company did do does during end figure financial fiscal for from fy had has have how "
+    "in is it its many me much of on please report reported s show tell than that the their there this to total value was "
+    "were what when which year usd eur gbp inr jpy chf cad aud cny hkd dollars euros pounds rupees yen".split()
+)
+USAGE_KEYS = ("input_tokens", "output_tokens", "total_tokens")
+# Tokens spent outside the answering call (planner, reranker) for the current question.
+_EXTRA_USAGE: ContextVar = ContextVar("extra_usage", default=None)
+
+
+def add_usage(total, usage):
+    for key in USAGE_KEYS:
+        total[key] = total.get(key, 0) + int((usage or {}).get(key) or 0)
+    return total
+
 
 def quoted_strings(question):
     found = re.findall(r'"([^"]+)"', question)
@@ -36,7 +53,7 @@ def _has_word(lowered, words):
 
 def infer_schema(question):
     text = str(question or "").strip()
-    lowered = text.lower()
+    lowered = re.sub(r"\b(most recent(ly)?|at least|at most)\b", " ", text.lower())
     quoted = quoted_strings(text)
     has_direction = _has_word(lowered, MIN_DIRECTION_WORDS + MAX_DIRECTION_WORDS)
     has_superlative = _has_word(lowered, SUPERLATIVE_WORDS)
@@ -78,7 +95,7 @@ class QuestionsProcessor:
         candidates = max(top_n, self.settings.rerank_candidates) if self.reranker is not None else top_n
         chunks = self.retriever.retrieve(question, top_n=candidates, document_ids=document_ids)
         if self.reranker is not None:
-            chunks = self.reranker.rerank(question, chunks, top_n)
+            chunks = self.reranker.rerank(question, chunks, top_n, usage=_EXTRA_USAGE.get())
         return chunks
 
     def _format_context(self, chunks):
@@ -217,13 +234,19 @@ class QuestionsProcessor:
             if named_ids and row["document_id"] not in named_ids:
                 continue
             row_tokens = set(_normalize_label(row["row_label"]).split())
-            if not row_tokens:
+            if not any(not token.isdigit() for token in row_tokens):
                 continue
             coverage = len(row_tokens & question_tokens) / len(row_tokens)
             if coverage < 0.8:
                 continue
             col_tokens = set(_normalize_label(row["col_label"]).split())
             col_coverage = len(col_tokens & question_tokens) / len(col_tokens) if col_tokens else 0.0
+            # Every meaningful question word must be explained by the cell's labels or its company,
+            # so "deferred revenue" never matches a plain "Revenue" row.
+            company_tokens = set(_normalize_label(row["company"]).split())
+            unexplained = question_tokens - FILLER_WORDS - row_tokens - col_tokens - company_tokens - years
+            if unexplained:
+                continue
             if years:
                 col_years = set(re.findall(r"(?:19|20)\d{2}", row["col_label"] or ""))
                 if col_years:
@@ -408,7 +431,7 @@ class QuestionsProcessor:
                 grouped[label].append(document)
         return [(label, grouped[label]) for label in order]
 
-    def _comparative(self, question):
+    def _comparative(self, question, gathered=()):
         lowered = question.lower()
         has_min = _has_word(lowered, MIN_DIRECTION_WORDS)
         has_max = _has_word(lowered, MAX_DIRECTION_WORDS)
@@ -445,6 +468,13 @@ class QuestionsProcessor:
                 chunks = self._retrieve(question, 5, document_ids=[doc["document_id"] for doc in documents])
             except Exception as exc:
                 raise RuntimeError("Retrieval failed") from exc
+            document_ids = {doc["document_id"] for doc in documents}
+            seen = {(chunk.get("document_id"), chunk.get("chunk_id")) for chunk in chunks}
+            chunks = chunks + [
+                chunk
+                for chunk in gathered
+                if chunk.get("document_id") in document_ids and (chunk.get("document_id"), chunk.get("chunk_id")) not in seen
+            ]
             retrieval_meta.extend(self._retrieval_meta(chunks))
             if not self._gate_passes(chunks):
                 entry["reason"] = "no_relevant_evidence"
@@ -525,6 +555,7 @@ class QuestionsProcessor:
                         "verification": {"passed": False, "issues": ["metric_or_period_mismatch_across_companies"]},
                         "usage": total_usage,
                         "comparative": comparison_late,
+                        "retrieval": retrieval_meta,
                     }
                 keep = largest_groups[0]
                 for entry in eligible:
@@ -619,12 +650,19 @@ class QuestionsProcessor:
         requested = (schema or "auto").strip().lower()
         if requested not in VALID_SCHEMAS:
             raise ValueError(f"Unsupported schema {schema!r}")
-        if requested == "agent":
-            return self._agentic(question)
-        kind = infer_schema(question) if requested == "auto" else requested
-        if kind == "comparative":
-            return self._comparative(question)
-        return self._single(question, kind)
+        extra = {}
+        token = _EXTRA_USAGE.set(extra)
+        try:
+            if requested == "agent":
+                result = self._agentic(question)
+            else:
+                kind = infer_schema(question) if requested == "auto" else requested
+                result = self._comparative(question) if kind == "comparative" else self._single(question, kind)
+        finally:
+            _EXTRA_USAGE.reset(token)
+        if extra:
+            result["usage"] = add_usage(add_usage({}, result.get("usage")), extra)
+        return result
 
     def _agentic(self, question):
         from src.agent import MultiHopAgent
@@ -636,6 +674,7 @@ class QuestionsProcessor:
             raise ValueError(f"Agent planning failed: {exc}") from exc
         except Exception as exc:
             raise RuntimeError("Agent retrieval failed") from exc
+        add_usage(_EXTRA_USAGE.get(), agent.usage)
         if not gathered:
             return {
                 "status": "not_found",
@@ -650,10 +689,11 @@ class QuestionsProcessor:
                 "path": "agent",
             }
         if self.reranker is not None and gathered:
-            gathered = self.reranker.rerank(question, gathered, min(len(gathered), 10))
+            gathered = self.reranker.rerank(question, gathered, min(len(gathered), 10), usage=_EXTRA_USAGE.get())
         kind = infer_schema(question)
         if kind == "comparative":
-            return self._comparative(question)
-        result = self._single(question, kind, chunks=gathered)
+            result = self._comparative(question, gathered=gathered)
+        else:
+            result = self._single(question, kind, chunks=gathered)
         result["path"] = "agent"
         return result

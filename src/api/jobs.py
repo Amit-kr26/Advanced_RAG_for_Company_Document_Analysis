@@ -18,6 +18,8 @@ from src.store import CorpusStore, validate_corpus_id
 
 logger = logging.getLogger(__name__)
 
+ALLOWED_SUFFIXES = (".pdf", ".csv", ".docx", ".html", ".htm")
+
 
 class JobManager:
     def __init__(self, settings, store, pipeline_factory):
@@ -190,7 +192,7 @@ class JobManager:
             for upload in files:
                 filename = upload.filename or ""
                 suffix = Path(filename).suffix.lower()
-                if suffix not in (".pdf", ".csv", ".docx", ".html", ".htm"):
+                if suffix not in ALLOWED_SUFFIXES:
                     raise AppError(400, "invalid_file_type", "Only PDF, CSV, DOCX and HTML files are accepted")
                 digest = hashlib.sha256()
                 size = 0
@@ -231,7 +233,7 @@ class JobManager:
                     continue
                 seen_hashes.add(file_hash)
                 stem = safe_document_stem(filename)
-                final_path = raw_dir / f"{stem}-{file_hash[:12]}.pdf"
+                final_path = raw_dir / f"{stem}-{file_hash[:12]}{suffix}"
                 os.replace(tmp_path, final_path)
                 written.append(final_path)
             if not written:
@@ -248,7 +250,7 @@ class JobManager:
         target.mkdir(parents=True, exist_ok=True)
         hashes = set()
         if source.exists():
-            for path in sorted(source.glob("*.pdf")):
+            for path in sorted(p for p in source.iterdir() if p.suffix.lower() in ALLOWED_SUFFIXES):
                 shutil.copy2(path, target / path.name)
                 digest = hashlib.sha256()
                 with open(path, "rb") as handle:
@@ -292,15 +294,25 @@ class JobManager:
         self.schedule_build(job_id, corpus_id, version)
         return corpus_id, job_id, version
 
+    def _latest_usable_version(self, corpus_id, latest):
+        for version in range(latest, 0, -1):
+            manifest = self._read_json_file(self.store.version_dir(corpus_id, version) / "manifest.json")
+            if manifest is not None and manifest.get("status") != "failed":
+                return version
+        return None
+
     async def add_corpus_version(self, corpus_id, files):
         try:
             validate_corpus_id(corpus_id)
         except ValueError:
             raise AppError(400, "invalid_corpus", "Invalid corpus id") from None
         async with self.version_lock:
-            base_version = self.store.latest_version(corpus_id)
-            if base_version is None:
+            latest = self.store.latest_version(corpus_id)
+            if latest is None:
                 raise AppError(404, "corpus_not_found", "Corpus not found")
+            base_version = self._latest_usable_version(corpus_id, latest)
+            if base_version is None:
+                raise AppError(409, "no_usable_version", "Every version of this corpus failed; upload a new corpus")
             version = self.store.next_version(corpus_id)
             job_id = uuid.uuid4().hex
             version_dir = self.store.version_dir(corpus_id, version)

@@ -72,7 +72,7 @@ class RecordingReranker:
     def __init__(self):
         self.calls = []
 
-    def rerank(self, query, chunks, top_n):
+    def rerank(self, query, chunks, top_n, usage=None):
         self.calls.append({"query": query, "count": len(chunks), "top_n": top_n})
         return list(reversed(chunks))[:top_n]
 

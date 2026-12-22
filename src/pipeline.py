@@ -35,7 +35,7 @@ def derive_company_year(filename):
 
 
 def display_filename(filename):
-    return re.sub(r"-[0-9a-f]{12}(?:-[0-9a-f]{12})?\.pdf$", ".pdf", str(filename), flags=re.IGNORECASE)
+    return re.sub(r"(?:-[0-9a-f]{12}){1,2}(\.(?:pdf|csv|docx|html?))$", r"\1", str(filename), flags=re.IGNORECASE)
 
 
 DOCLING_EXTENSIONS = (".pdf", ".docx", ".html", ".htm")
@@ -132,7 +132,7 @@ class Pipeline:
                 }
             )
         facts_path = version_dir / "facts.db"
-        build_facts(parsed_dir, documents, facts_path)
+        build_facts(parsed_dir, documents, facts_path, merged_dir=merged_dir)
         report("embedding")
         logger.info("Embedding %d chunked reports", len(documents))
         written = VectorDBIngestor(self.settings, llm_client=self.llm_client).process_reports(chunked_dir, vector_dir, documents)

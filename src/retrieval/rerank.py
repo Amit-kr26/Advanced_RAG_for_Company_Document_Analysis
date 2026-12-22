@@ -18,7 +18,7 @@ class BlockRankings(BaseModel):
 class Reranker(Protocol):
     name: str
 
-    def rerank(self, query: str, chunks: list, top_n: int) -> list: ...
+    def rerank(self, query: str, chunks: list, top_n: int, usage: dict | None = None) -> list: ...
 
 
 class LLMReranker:
@@ -29,7 +29,7 @@ class LLMReranker:
         self.llm = llm_client
         self.max_block_chars = max_block_chars
 
-    def rerank(self, query, chunks, top_n):
+    def rerank(self, query, chunks, top_n, usage=None):
         if len(chunks) <= top_n:
             return chunks
         blocks = []
@@ -43,7 +43,10 @@ class LLMReranker:
             "using exactly the block_id values given. Return one entry per block."
         )
         user = f"Query: {query}\n\nPassages:\n\n" + "\n\n---\n\n".join(blocks)
-        rankings, _usage = self.llm.extract(system, user, BlockRankings)
+        rankings, spent = self.llm.extract(system, user, BlockRankings)
+        if usage is not None:
+            for key, value in (spent or {}).items():
+                usage[key] = usage.get(key, 0) + int(value or 0)
         scores = {}
         for ranked in rankings.rankings:
             if 0 <= ranked.block_id < len(chunks) and ranked.block_id not in scores:

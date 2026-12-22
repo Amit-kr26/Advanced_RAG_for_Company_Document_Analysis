@@ -23,6 +23,7 @@ class MultiHopAgent:
         self.retriever = retriever
         self.max_steps = max_steps
         self.per_query_top_n = per_query_top_n
+        self.usage = {}
 
     def gather(self, question):
         collected = []
@@ -31,7 +32,9 @@ class MultiHopAgent:
         for step_index in range(self.max_steps):
             history = "\n".join(executed) if executed else "nothing yet"
             prompt = f"Question: {question}\n\nGathered so far:\n{history}"
-            decision, _usage = self.llm.extract(PLANNER_SYSTEM, prompt, AgentStep)
+            decision, usage = self.llm.extract(PLANNER_SYSTEM, prompt, AgentStep)
+            for key, value in (usage or {}).items():
+                self.usage[key] = self.usage.get(key, 0) + int(value or 0)
             if decision.action == "answer" or not decision.queries:
                 break
             for query in decision.queries[:2]:

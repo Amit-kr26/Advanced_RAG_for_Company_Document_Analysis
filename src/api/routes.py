@@ -309,10 +309,10 @@ def build_router(deps: RouterDeps):
 
     @router.post("/api/v1/corpora/{corpus_id}/batch-questions")
     async def api_batch_questions(corpus_id: str, payload: BatchRequest, request: Request, _auth=Depends(require_api_key)):
+        check_limits(request, limiters.ask, settings, cost=len(payload.questions))
         processor, version = await load_processor(corpus_id)
         results = []
         for question in payload.questions:
-            check_limits(request, limiters.ask, settings)
             entry = {"question": question}
             if not question.strip() or len(question) > settings.max_question_chars:
                 entry.update({"status": "invalid_question", "error": "Question must be non-empty and within the length limit"})

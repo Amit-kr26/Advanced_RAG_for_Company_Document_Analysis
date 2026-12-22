@@ -27,7 +27,12 @@ class RateLimiter:
         self.hits = {}
         self.lock = threading.Lock()
 
-    def check(self, key):
+    def blocked(self, key):
+        now = time.monotonic()
+        with self.lock:
+            return sum(1 for hit in self.hits.get(key, ()) if now - hit <= 60) >= self.per_minute
+
+    def check(self, key, cost=1):
         now = time.monotonic()
         with self.lock:
             if len(self.hits) > 10000:
@@ -37,9 +42,9 @@ class RateLimiter:
             queue = self.hits.setdefault(key, deque())
             while queue and now - queue[0] > 60:
                 queue.popleft()
-            if len(queue) >= self.per_minute:
+            if len(queue) + cost > self.per_minute:
                 raise AppError(429, "rate_limited", "Rate limit exceeded")
-            queue.append(now)
+            queue.extend([now] * cost)
 
 
 class RateLimiters:
@@ -67,14 +72,20 @@ def client_key(request, settings):
     return request.client.host if request.client else "unknown"
 
 
-def check_limits(request, limiter, settings):
-    limiter.check(client_key(request, settings))
+def check_limits(request, limiter, settings, cost=1):
+    limiter.check(client_key(request, settings), cost)
 
 
 def require_api_key_factory(settings, limiters):
     def require_api_key(request: Request, x_api_key: str | None = Header(default=None)):
-        limiters.auth.check(client_key(request, settings))
-        if settings.api_key and not hmac.compare_digest(x_api_key or "", settings.api_key):
+        if not settings.api_key:
+            return
+        key = client_key(request, settings)
+        # Only failures are counted, so normal traffic (job polling) is not throttled here.
+        if limiters.auth.blocked(key):
+            raise AppError(429, "rate_limited", "Too many failed authentication attempts")
+        if not hmac.compare_digest((x_api_key or "").encode(), settings.api_key.encode()):
+            limiters.auth.check(key)
             raise AppError(401, "unauthorized", "Missing or invalid API key")
 
     return require_api_key
@@ -124,7 +135,9 @@ def install(app, settings):
                     request.state.request_id,
                 )
             content_length = request.headers.get("content-length", "")
-            limit = settings.max_total_bytes + 16 * 1024 * 1024 if upload_paths else settings.max_question_chars * 16 + 65536
+            limit = settings.max_question_chars * 16 + 65536 if ask_paths else settings.max_total_bytes + 16 * 1024 * 1024
+            if request.url.path.endswith("/batch-questions"):
+                limit *= 50
             if content_length.isdigit():
                 if len(content_length) > 18 or int(content_length) > limit:
                     return security_headers(problem(request, 413, "body_too_large", "Request body too large"), request.state.request_id)

@@ -10,7 +10,13 @@ from src.verification import CURRENCY_PATTERN, parse_decimal, scale_factor
 
 logger = logging.getLogger(__name__)
 
-SCALE_PATTERN = re.compile(r"\b(thousands|millions|billions|trillions)\b", re.IGNORECASE)
+# Only unit captions ("in millions", "($ thousands)"), not prose such as "thousands of staff".
+SCALE_PATTERN = re.compile(
+    r"(?:\bin\s+(?:(?:u\.?s\.?\s*)?dollars?\s+in\s+|[$€£₹¥]\s*)?|\(\s*[$€£₹¥]?\s*|[$€£₹¥]\s*)(thousands|millions|billions|trillions)\b",
+    re.IGNORECASE,
+)
+UNSCALED_LABEL = re.compile(r"per\s+(?:\w+\s+)?share|\beps\b|%|percent|margin|ratio|\brate\b|employees|headcount", re.IGNORECASE)
+SHARE_COUNT_LABEL = re.compile(r"\bshares?\b", re.IGNORECASE)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS facts (
@@ -83,7 +89,17 @@ def table_rows(table):
     return extracted
 
 
-def build_facts(parsed_dir, documents, db_path):
+def _page_texts(report, merged_path):
+    """Page text (where captions live) is produced by the merge step, not by the parser."""
+    if merged_path is None or not merged_path.exists():
+        return {}
+    with open(merged_path, encoding="utf-8") as handle:
+        merged = json.load(handle)
+    pages = (merged.get("content") or {}).get("pages") or []
+    return {page["page"]: str(page.get("text") or "") for page in pages if page.get("page") is not None}
+
+
+def build_facts(parsed_dir, documents, db_path, merged_dir=None):
     parsed_dir = Path(parsed_dir)
     db_path = Path(db_path)
     documents_by_id = {document["document_id"]: document for document in documents}
@@ -106,18 +122,23 @@ def build_facts(parsed_dir, documents, db_path):
                 continue
             with open(report_path, "r", encoding="utf-8") as handle:
                 report = json.load(handle)
-            page_texts = {}
-            for page in (report.get("content") or []):
-                if isinstance(page, dict) and page.get("page") is not None:
-                    page_texts[page["page"]] = str(page.get("text") or "")
+            page_texts = _page_texts(report, Path(merged_dir) / report_path.name if merged_dir else None)
             for table in report.get("tables") or []:
                 if not isinstance(table, dict):
                     continue
-                context = str(table.get("markdown") or "") + "\n" + page_texts.get(table.get("page"), "")[:2000]
+                context = str(table.get("markdown") or "") + "\n" + page_texts.get(table.get("page"), "")
                 factor, unit = table_unit(context)
                 currency = table_currency(context)
                 for row_label, col_label, value_raw, value in table_rows(table):
-                    scaled = value * factor
+                    label = f"{row_label} {col_label}"
+                    row_unit = unit
+                    if UNSCALED_LABEL.search(label) or "%" in value_raw:
+                        scaled, row_unit = value, None
+                    elif SHARE_COUNT_LABEL.search(label) and unit:
+                        # Share counts often use a different scale than the caption; let RAG read them.
+                        continue
+                    else:
+                        scaled = value * factor
                     connection.execute(
                         "INSERT INTO facts (document_id, company, doc_year, page, table_id, row_label, col_label, value_raw, value_num, currency, unit) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -132,7 +153,7 @@ def build_facts(parsed_dir, documents, db_path):
                             value_raw,
                             str(scaled),
                             currency,
-                            unit,
+                            row_unit,
                         ),
                     )
                     count += 1
