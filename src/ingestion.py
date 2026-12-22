@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
+from src.contextual import add_context
 from src.llm import LLMClient
 from src.retrieval.index_store import make_index_writer
 
@@ -36,6 +37,8 @@ class VectorDBIngestor:
                 prefix_parts.append(str(chunk["context_prefix"]))
             prefix = " | ".join(prefix_parts)
             body = chunk.get("embed_text") or chunk["text"]
+            if chunk.get("context"):
+                body = f"{chunk['context']}\n{body}"
             embed_texts.append(f"{prefix}\n{body}" if prefix else body)
         return self.llm.embed_texts(embed_texts)
 
@@ -57,7 +60,7 @@ class VectorDBIngestor:
             document_meta = documents_by_id.get(document_id)
             if document_meta is None:
                 raise ValueError(f"No document metadata for chunked report {report_path.name}")
-            with open(report_path, "r", encoding="utf-8") as handle:
+            with open(report_path, encoding="utf-8") as handle:
                 report_data = json.load(handle)
             content = report_data.get("content") or {}
             chunks = content.get("chunks") or []
@@ -72,6 +75,11 @@ class VectorDBIngestor:
             chunk_ids = [chunk["id"] for chunk in chunks]
             if len(set(chunk_ids)) != len(chunk_ids):
                 raise ValueError(f"Report {report_path.name} contains duplicate chunk ids")
+            if self.settings.contextual_retrieval:
+                add_context(self.llm, chunks, document_meta.get("filename") or document_id)
+                tmp_report = report_path.with_name(f".{report_path.name}.tmp")
+                tmp_report.write_text(json.dumps(report_data, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp_report, report_path)
             embeddings = self._embed_chunks(chunks, document_meta)
             if len(embeddings) != len(chunks):
                 raise RuntimeError("Embedding count does not match chunk count for " + report_path.name)

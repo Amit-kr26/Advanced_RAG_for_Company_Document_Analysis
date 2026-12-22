@@ -47,13 +47,44 @@ class RateLimiter:
             queue.extend([now] * cost)
 
 
+class RedisRateLimiter:
+    """Same contract as RateLimiter, shared across processes (fixed one-minute window)."""
+
+    def __init__(self, client, name, per_minute):
+        self.client = client
+        self.name = name
+        self.per_minute = per_minute
+
+    def _key(self, key):
+        return f"ratelimit:{self.name}:{key}:{int(time.time() // 60)}"
+
+    def blocked(self, key):
+        return int(self.client.get(self._key(key)) or 0) >= self.per_minute
+
+    def check(self, key, cost=1):
+        name = self._key(key)
+        total = self.client.incrby(name, cost)
+        self.client.expire(name, 120)
+        if total > self.per_minute:
+            self.client.decrby(name, cost)
+            raise AppError(429, "rate_limited", "Rate limit exceeded")
+
+
 class RateLimiters:
-    def __init__(self, settings):
+    def __init__(self, settings, client=None):
         per_minute = settings.rate_limit_per_minute
-        self.ask = RateLimiter(per_minute)
-        self.upload = RateLimiter(max(1, per_minute // 6))
-        self.poll = RateLimiter(per_minute * 5)
-        self.auth = RateLimiter(per_minute)
+        if client is None and settings.redis_url:
+            import redis
+
+            client = redis.Redis.from_url(settings.redis_url, socket_timeout=5)
+
+        def make(name, limit):
+            return RateLimiter(limit) if client is None else RedisRateLimiter(client, name, limit)
+
+        self.ask = make("ask", per_minute)
+        self.upload = make("upload", max(1, per_minute // 6))
+        self.poll = make("poll", per_minute * 5)
+        self.auth = make("auth", per_minute)
 
 
 def problem(request, status_code, code, message):
@@ -124,8 +155,8 @@ def install(app, settings):
     @app.middleware("http")
     async def request_middleware(request, call_next):
         request.state.request_id = uuid.uuid4().hex
-        upload_paths = request.url.path.startswith("/api/v1/corpora") or request.url.path == "/upload_pdfs/"
-        ask_paths = request.url.path in ("/api/v1/ask", "/ask_question/") or (
+        upload_paths = request.url.path.startswith("/api/v1/corpora")
+        ask_paths = request.url.path == "/api/v1/ask" or (
             request.url.path.startswith("/api/v1/corpora/") and request.url.path.endswith(("/questions", "/batch-questions"))
         )
         if request.method == "POST" and (upload_paths or ask_paths):

@@ -1,8 +1,8 @@
 from dataclasses import replace
 
 import pytest
-
 from fakes import RecordingLLM
+
 from src.questions_processing import QuestionsProcessor
 from src.retrieval.rerank import BlockRankings, LLMReranker, RankedBlock, Reranker
 

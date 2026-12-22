@@ -1,13 +1,15 @@
 import hashlib
-import os
-import time
-import logging
 import json
+import logging
+import os
 import re
+import time
 import uuid
-from tabulate import tabulate
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable, List
+
+from tabulate import tabulate
+
 _log = logging.getLogger(__name__)
 
 _CONVERTERS = {}
@@ -45,33 +47,27 @@ class PDFParser:
         self.doc_converter = None
 
     def _create_document_converter(self):
-        from docling.backend.docling_parse_v2_backend import DoclingParseV2DocumentBackend
-        from docling.document_converter import DocumentConverter, FormatOption
-        from docling.datamodel.pipeline_options import PdfPipelineOptions, TableFormerMode, EasyOcrOptions
         from docling.datamodel.base_models import InputFormat
-        from docling.pipeline.standard_pdf_pipeline import StandardPdfPipeline
-        pipeline_options = PdfPipelineOptions()
-        pipeline_options.do_ocr = True
-        ocr_options = EasyOcrOptions(lang=['en'], force_full_page_ocr=False)
-        pipeline_options.ocr_options = ocr_options
-        pipeline_options.do_table_structure = True
-        pipeline_options.table_structure_options.do_cell_matching = True
-        pipeline_options.table_structure_options.mode = TableFormerMode.ACCURATE
-        if self.pdf_backend is None:
-            self.pdf_backend = DoclingParseV2DocumentBackend
-        format_options = {
-            InputFormat.PDF: FormatOption(
-                pipeline_cls=StandardPdfPipeline,
-                pipeline_options=pipeline_options,
-                backend=self.pdf_backend
-            )
-        }
-        cache_key = f"{os.getpid()}:{self.pdf_backend.__module__}.{self.pdf_backend.__qualname__}"
+        from docling.datamodel.pipeline_options import (
+            EasyOcrOptions,
+            PdfPipelineOptions,
+            TableFormerMode,
+        )
+        from docling.document_converter import DocumentConverter, PdfFormatOption
+
+        options = PdfPipelineOptions(do_ocr=True, do_table_structure=True)
+        options.ocr_options = EasyOcrOptions(lang=["en"], force_full_page_ocr=False)
+        options.table_structure_options.do_cell_matching = True
+        options.table_structure_options.mode = TableFormerMode.ACCURATE
+        format_option = PdfFormatOption(pipeline_options=options)
+        if self.pdf_backend is not None:
+            format_option.backend = self.pdf_backend
+        cache_key = f"{os.getpid()}:{self.pdf_backend}"
         if cache_key not in _CONVERTERS:
-            _CONVERTERS[cache_key] = DocumentConverter(format_options=format_options)
+            _CONVERTERS[cache_key] = DocumentConverter(format_options={InputFormat.PDF: format_option})
         return _CONVERTERS[cache_key]
 
-    def convert_documents(self, input_doc_paths: List[Path]) -> Iterable:
+    def convert_documents(self, input_doc_paths: list[Path]) -> Iterable:
         if self.doc_converter is None:
             self.doc_converter = self._create_document_converter()
         conv_results = self.doc_converter.convert_all(source=input_doc_paths)
@@ -147,7 +143,7 @@ class PDFParser:
         normalized_data['content'] = new_content
         return normalized_data
 
-    def parse_and_export(self, input_doc_paths: List[Path] = None, doc_dir: Path = None):
+    def parse_and_export(self, input_doc_paths: list[Path] = None, doc_dir: Path = None):
         start_time = time.time()
         if input_doc_paths is None and doc_dir is not None:
             input_doc_paths = sorted(p for p in Path(doc_dir).iterdir() if p.is_file() and p.suffix.lower() == ".pdf")
@@ -171,7 +167,7 @@ class PDFParser:
 
     def parse_and_export_parallel(
         self,
-        input_doc_paths: List[Path] = None,
+        input_doc_paths: list[Path] = None,
         doc_dir: Path = None,
         optimal_workers: int = 10,
         chunk_size: int = None
@@ -228,7 +224,7 @@ class JsonReportProcessor:
         assembled_report = {}
         assembled_report['metainfo'] = self.assemble_metainfo(data, document_id=document_id, source_filename=source_filename, sha256=sha256)
         assembled_report['content'] = self.assemble_content(data)
-        assembled_report['tables'] = self.assemble_tables(conv_result.document.tables, data)
+        assembled_report['tables'] = self.assemble_tables(conv_result.document.tables, data, conv_result.document)
         assembled_report['pictures'] = self.assemble_pictures(data)
         return assembled_report
     
@@ -417,7 +413,7 @@ class JsonReportProcessor:
         sorted_pages = [pages[page_num] for page_num in sorted(pages.keys())]
         return sorted_pages
 
-    def assemble_tables(self, tables, data):
+    def assemble_tables(self, tables, data, document=None):
         assembled_tables = []
         data_tables = [entry for entry in (data.get('tables') or []) if isinstance(entry, dict)]
 
@@ -457,7 +453,7 @@ class JsonReportProcessor:
                 table_obj_source, table_json_obj = matched
                 table_md = self._table_to_md(table_json_obj)
                 try:
-                    table_html = table_obj_source.export_to_html()
+                    table_html = table_obj_source.export_to_html(doc=document)
                 except Exception:
                     table_html = ""
             else:

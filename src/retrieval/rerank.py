@@ -1,3 +1,4 @@
+from functools import lru_cache
 from typing import Protocol, runtime_checkable
 
 from pydantic import BaseModel, Field
@@ -55,3 +56,33 @@ class LLMReranker:
         remaining = [index for index in range(len(chunks)) if index not in scores]
         ordered = [chunks[index] for index in ranked_indices] + [chunks[index] for index in remaining]
         return ordered[:top_n]
+
+
+@lru_cache(maxsize=2)
+def _cross_encoder(model_name, cache_dir):
+    from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+    return TextCrossEncoder(model_name=model_name, cache_dir=cache_dir)
+
+
+class CrossEncoderReranker:
+    """Local cross-encoder: no LLM calls, deterministic."""
+
+    name = "cross-encoder"
+
+    def __init__(self, settings, encoder=None, max_block_chars=2000):
+        self.settings = settings
+        self.encoder = encoder
+        self.max_block_chars = max_block_chars
+
+    def rerank(self, query, chunks, top_n, usage=None):
+        if len(chunks) <= 1:
+            return chunks[:top_n]
+        encoder = self.encoder or _cross_encoder(self.settings.reranker_model, str(self.settings.model_cache_dir))
+        texts = [
+            f"{chunk.get('company') or ''} {chunk.get('context_prefix') or ''}\n{chunk.get('text', '')}"[: self.max_block_chars]
+            for chunk in chunks
+        ]
+        scores = list(encoder.rerank(query, texts))
+        order = sorted(range(len(chunks)), key=lambda index: scores[index], reverse=True)
+        return [chunks[index] for index in order[:top_n]]

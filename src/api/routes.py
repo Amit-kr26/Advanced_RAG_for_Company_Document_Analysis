@@ -1,12 +1,11 @@
 import asyncio
 import copy
-import html
 import logging
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 
-from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
@@ -131,16 +130,6 @@ class RouterDeps:
     templates: object
     require_api_key: object
     answer_cache: AnswerCache
-
-
-def html_error(status_code, message):
-    return HTMLResponse(content=f"<div class='error'>{html.escape(message)}</div>", status_code=status_code)
-
-
-def check_browser_origin(request):
-    fetch_site = request.headers.get("sec-fetch-site", "")
-    if fetch_site and fetch_site not in ("same-origin", "none"):
-        raise AppError(403, "forbidden_origin", "Cross-site requests are not allowed")
 
 
 def build_router(deps: RouterDeps):
@@ -339,65 +328,5 @@ def build_router(deps: RouterDeps):
         if corpus_id is None:
             raise AppError(404, "corpus_not_found", "No corpus available")
         return await ask_corpus(corpus_id, payload, request)
-
-    @router.post("/upload_pdfs/", response_class=HTMLResponse)
-    async def upload_pdfs(request: Request, files: list[UploadFile] = File(...), _auth=Depends(require_api_key)):
-        try:
-            check_browser_origin(request)
-            check_limits(request, limiters.upload, settings)
-        except AppError as exc:
-            return html_error(exc.status_code, exc.message)
-        try:
-            corpus_id, job_id, version = await jobs.create_corpus(files)
-        except AppError as exc:
-            return html_error(exc.status_code, exc.message)
-        return HTMLResponse(
-            content=f"<div data-corpus-id=\"{html.escape(corpus_id)}\" data-job-id=\"{html.escape(job_id)}\">Processing started</div>"
-        )
-
-    @router.post("/ask_question/", response_class=HTMLResponse)
-    async def ask_question(
-        request: Request,
-        question: str = Form(...),
-        schema_: str = Form("auto", alias="schema"),
-        corpus_id: str = Form(""),
-        _auth=Depends(require_api_key),
-    ):
-        try:
-            check_browser_origin(request)
-            check_limits(request, limiters.ask, settings)
-        except AppError as exc:
-            return html_error(exc.status_code, exc.message)
-        target = corpus_id.strip() or latest_from(await list_corpora_async())
-        if target is None:
-            return html_error(400, "No PDFs have been uploaded and processed yet")
-        try:
-            processor, _version = await deps.cache.get(target)
-        except AppError as exc:
-            return html_error(exc.status_code, exc.message)
-        except (ValueError, RuntimeError, OSError):
-            logger.exception("Corpus loading failed for legacy ask")
-            return html_error(502, "Corpus loading failed")
-        try:
-            result = await run_in_threadpool(processor.process_question, question, schema_ or "auto")
-        except ValueError as exc:
-            return html_error(400, str(exc))
-        except RuntimeError:
-            logger.exception("Legacy question processing failed")
-            return html_error(502, "Model provider failed")
-        final = result.get("final_answer", "N/A")
-        if isinstance(final, list):
-            final_text = ", ".join(str(item) for item in final)
-        elif isinstance(final, bool):
-            final_text = "Yes" if final else "No"
-        else:
-            final_text = str(final)
-        citations_html = "".join(
-            f"<li>{html.escape(str(c.get('filename') or c.get('document_id') or 'Unknown document'))} p.{html.escape(str(c.get('page') if c.get('page') is not None else '?'))}: {html.escape(str(c.get('quote', '') or ''))[:300]}</li>"
-            for c in result.get("citations", [])
-        )
-        citations_block = f"<ul>{citations_html}</ul>" if citations_html else ""
-        status_text = html.escape(str(result.get("status", "")))
-        return HTMLResponse(content=f"<div><p>{html.escape(final_text)}</p><p><small>{status_text}</small></p>{citations_block}</div>")
 
     return router

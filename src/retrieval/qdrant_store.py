@@ -125,7 +125,7 @@ class QdrantIndexStore:
             raise ValueError(f"Missing index artifact for document {document_id}: {ids_path.name}")
         if not self.client.collection_exists(self.collection):
             raise ValueError(f"Qdrant collection {self.collection!r} does not exist")
-        with open(ids_path, "r", encoding="utf-8") as handle:
+        with open(ids_path, encoding="utf-8") as handle:
             manifest = json.load(handle)
         return QdrantStoredIndex(self.client, self.collection, self.namespace, document_id, manifest)
 

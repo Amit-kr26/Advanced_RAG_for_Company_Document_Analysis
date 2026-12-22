@@ -1,5 +1,15 @@
-from src.schemas import BooleanExtraction, NameExtraction, NamesExtraction, NumberExtraction
-from src.verification import normalize_currency, parse_decimal, scale_factor, verify_extraction
+from src.schemas import (
+    BooleanExtraction,
+    NameExtraction,
+    NamesExtraction,
+    NumberExtraction,
+)
+from src.verification import (
+    normalize_currency,
+    parse_decimal,
+    scale_factor,
+    verify_extraction,
+)
 
 CHUNK = {
     "chunk_id": "doc1-c000001",

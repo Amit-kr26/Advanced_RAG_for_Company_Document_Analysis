@@ -3,7 +3,7 @@ import os
 import re
 import shutil
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 CORPUS_ID_PATTERN = re.compile(r"^[a-f0-9]{12,32}$")
@@ -126,7 +126,7 @@ class CorpusStore:
             "version": version,
             "job_id": job_id,
             "status": "building",
-            "created_at": datetime.now(timezone.utc).isoformat(),
+            "created_at": datetime.now(UTC).isoformat(),
             "documents": [],
             "settings": settings_snapshot,
         }

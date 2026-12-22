@@ -117,9 +117,6 @@ def test_upload_build_and_ask(settings):
         assert body["final_answer"] == 42
         assert body["corpus_version"] == 1
         assert body["request_id"]
-        legacy = client.post("/ask_question/", data={"question": "hi", "schema": "number"})
-        assert legacy.status_code == 200
-        assert "42" in legacy.text
 
 
 def test_failed_build_is_reported_and_not_published(settings):
@@ -199,15 +196,6 @@ def test_body_size_guard_rejects_oversized_ask(settings):
         response = client.post("/api/v1/ask", json={"question": "x" * 200000})
         assert response.status_code == 413
         assert response.json()["error"]["code"] == "body_too_large"
-
-
-def test_html_upload_adapter(settings):
-    client, _store = make_client(settings)
-    with client:
-        response = client.post("/upload_pdfs/", files={"files": ("report.pdf", b"%PDF-1.4 fake", "application/pdf")})
-        assert response.status_code == 200
-        assert "Processing started" in response.text
-        assert "data-corpus-id=" in response.text
 
 
 def test_processor_cache_evicted_on_delete(settings):

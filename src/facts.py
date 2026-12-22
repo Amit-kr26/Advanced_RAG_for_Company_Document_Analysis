@@ -120,7 +120,7 @@ def build_facts(parsed_dir, documents, db_path, merged_dir=None):
             if document is None:
                 logger.warning("No document metadata for %s; skipping facts", report_path.name)
                 continue
-            with open(report_path, "r", encoding="utf-8") as handle:
+            with open(report_path, encoding="utf-8") as handle:
                 report = json.load(handle)
             page_texts = _page_texts(report, Path(merged_dir) / report_path.name if merged_dir else None)
             for table in report.get("tables") or []:

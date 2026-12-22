@@ -1,4 +1,13 @@
-from evals.metrics import citation_hit, exact_match, mrr_at_k, parse_number, recall_at_k, summarize, to_markdown, to_retrieval_markdown
+from evals.metrics import (
+    citation_hit,
+    exact_match,
+    mrr_at_k,
+    parse_number,
+    recall_at_k,
+    summarize,
+    to_markdown,
+    to_retrieval_markdown,
+)
 
 
 def test_parse_number_formats():

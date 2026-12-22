@@ -7,7 +7,7 @@ import shutil
 import threading
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from fastapi.concurrency import run_in_threadpool
@@ -22,10 +22,12 @@ ALLOWED_SUFFIXES = (".pdf", ".csv", ".docx", ".html", ".htm")
 
 
 class JobManager:
-    def __init__(self, settings, store, pipeline_factory):
+    def __init__(self, settings, store, pipeline_factory, queue=None):
         self.settings = settings
         self.store = store
         self.pipeline_factory = pipeline_factory
+        # Set when REDIS_URL is configured: builds run in a separate worker process.
+        self.queue = queue
         self.jobs = {}
         self.jobs_lock = threading.Lock()
         self.job_tasks = {}
@@ -127,7 +129,13 @@ class JobManager:
         self.update(job_id)
         return record
 
-    def schedule_build(self, job_id, corpus_id, version):
+    async def schedule_build(self, job_id, corpus_id, version):
+        if self.queue is not None:
+            # The worker owns the record from here; status is read back from job.json.
+            await self.queue.enqueue_job("build_corpus", job_id, corpus_id, version, _job_id=job_id)
+            with self.jobs_lock:
+                self.jobs.pop(job_id, None)
+            return
         task = asyncio.create_task(self.run_build(job_id, corpus_id, version))
         self.job_tasks[job_id] = task
         task.add_done_callback(lambda _task, jid=job_id: self.job_tasks.pop(jid, None))
@@ -291,7 +299,7 @@ class JobManager:
             self.fail_version(job_id, corpus_id, version, exc)
             raise
         self.update(job_id, files=len(written), duplicates_skipped=skipped)
-        self.schedule_build(job_id, corpus_id, version)
+        await self.schedule_build(job_id, corpus_id, version)
         return corpus_id, job_id, version
 
     def _latest_usable_version(self, corpus_id, latest):
@@ -327,13 +335,13 @@ class JobManager:
                 self.fail_version(job_id, corpus_id, version, exc)
                 raise
             self.update(job_id, files=len(written), duplicates_skipped=skipped)
-            self.schedule_build(job_id, corpus_id, version)
+            await self.schedule_build(job_id, corpus_id, version)
         return corpus_id, job_id, version
 
     def recover_interrupted(self):
         if not self.store.root.exists():
             return
-        cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+        cutoff = datetime.now(UTC) - timedelta(days=7)
         for corpus_dir in self.store.root.iterdir():
             if not corpus_dir.is_dir():
                 continue
@@ -384,7 +392,7 @@ class JobManager:
                     except ValueError:
                         continue
                     if created.tzinfo is None:
-                        created = created.replace(tzinfo=timezone.utc)
+                        created = created.replace(tzinfo=UTC)
                     if created < cutoff and version != current:
                         try:
                             shutil.rmtree(version_dir)

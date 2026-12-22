@@ -207,7 +207,7 @@ class TextSplitter:
         output_dir.mkdir(parents=True, exist_ok=True)
         written = []
         for report_path in report_paths:
-            with open(report_path, "r", encoding="utf-8") as handle:
+            with open(report_path, encoding="utf-8") as handle:
                 report_data = json.load(handle)
             document_id = Path(report_path).stem
             updated = self._split_report(report_data, document_id)

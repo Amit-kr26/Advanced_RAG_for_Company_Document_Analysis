@@ -7,12 +7,12 @@ import numpy as np
 from rank_bm25 import BM25Okapi
 
 from src.llm import LLMClient
+from src.retrieval.fusion import RRF_K
 from src.retrieval.index_store import make_index_store
 
 logger = logging.getLogger(__name__)
 
 TOKEN_PATTERN = re.compile(r"[0-9][0-9,]*\.?[0-9]*|[a-z0-9]+")
-RRF_K = 60
 
 
 def tokenize(text):
@@ -42,7 +42,7 @@ class VectorRetriever:
             chunk_path = chunked_dir / f"{document_id}.json"
             if not chunk_path.exists():
                 raise ValueError(f"Missing index artifact for document {document_id}: {chunk_path.name}")
-            with open(chunk_path, "r", encoding="utf-8") as handle:
+            with open(chunk_path, encoding="utf-8") as handle:
                 report = json.load(handle)
             chunks = (report.get("content") or {}).get("chunks") or []
             stored = self.index_store.open(document_id)
@@ -78,7 +78,7 @@ class VectorRetriever:
             )
             company = str(document.get("company") or "")
             year = str(document.get("year") or "")
-            tokenized.append(tokenize(f"{company} {year} {prefix} {chunk.get('text', '')}"))
+            tokenized.append(tokenize(f"{company} {year} {prefix} {chunk.get('context', '')} {chunk.get('text', '')}"))
         self.bm25 = BM25Okapi(tokenized) if tokenized else None
         logger.info("Loaded %d documents and %d chunks", len(self.documents), len(self.chunks))
 

@@ -1,8 +1,7 @@
+import json
 import logging
 import re
-from typing import List
 from pathlib import Path
-import json
 
 logger = logging.getLogger(__name__)
 
@@ -12,7 +11,7 @@ class PageTextPreparation:
     def process_reports(
         self, 
         reports_dir: Path = None, 
-        reports_paths: List[Path] = None, 
+        reports_paths: list[Path] = None, 
         output_dir: Path = None
     ):
         all_reports = []
@@ -25,7 +24,7 @@ class PageTextPreparation:
             raise ValueError("No reports provided: pass reports_dir or non-empty reports_paths")
         for report_path in reports_paths:
             try:
-                with open(report_path, 'r', encoding='utf-8') as file:
+                with open(report_path, encoding='utf-8') as file:
                     report_data = json.load(file)
                 if not isinstance(report_data, dict):
                     raise ValueError("Report is not a JSON object")

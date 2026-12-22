@@ -17,7 +17,7 @@ class CsvTableParser:
         for path in sorted(Path(item) for item in input_paths):
             digest = _file_sha256(path)
             document_id = f"{_safe_stem(path.stem)}-{digest[:12]}"
-            with open(path, "r", encoding="utf-8-sig", newline="") as handle:
+            with open(path, encoding="utf-8-sig", newline="") as handle:
                 rows = [[cell.strip() for cell in row] for row in csv.reader(handle)]
             rows = [row for row in rows if any(cell for cell in row)]
             if not rows:

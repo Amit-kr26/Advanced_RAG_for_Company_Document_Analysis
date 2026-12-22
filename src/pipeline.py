@@ -9,8 +9,8 @@ from src.ingestion import VectorDBIngestor
 from src.parsed_reports_merging import PageTextPreparation
 from src.parsing.csv_tables import CsvTableParser
 from src.parsing.docling_generic import DoclingParser
-from src.retrieval.index_store import make_index_store
 from src.pdf_parsing import _file_sha256
+from src.retrieval.index_store import make_index_store
 from src.text_splitter import TextSplitter
 
 logger = logging.getLogger(__name__)
@@ -116,7 +116,7 @@ class Pipeline:
             raise RuntimeError(f"Chunked {len(chunked_files)} of {len(merged_files)} merged reports")
         documents = []
         for chunked_file in chunked_files:
-            with open(chunked_file, "r", encoding="utf-8") as handle:
+            with open(chunked_file, encoding="utf-8") as handle:
                 report_data = json.load(handle)
             metainfo = report_data.get("metainfo") or {}
             filename = display_filename(metainfo.get("source_filename") or chunked_file.name)

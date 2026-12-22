@@ -14,7 +14,7 @@ from evals.metrics import exact_match, summarize, to_markdown, to_retrieval_mark
 
 def load_golden(path):
     items = []
-    with open(path, "r", encoding="utf-8") as handle:
+    with open(path, encoding="utf-8") as handle:
         for line_number, line in enumerate(handle, start=1):
             line = line.strip()
             if not line or line.startswith("#"):

@@ -1,6 +1,6 @@
 import pytest
-
 from fakes import FakeRetriever, RecordingLLM
+
 from src.questions_processing import QuestionsProcessor, infer_schema
 from src.schemas import NumberExtraction
 

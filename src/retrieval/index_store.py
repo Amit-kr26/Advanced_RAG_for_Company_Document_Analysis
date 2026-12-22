@@ -73,7 +73,7 @@ class FaissIndexStore:
         for required in (ids_path, faiss_path):
             if not required.exists():
                 raise ValueError(f"Missing index artifact for document {document_id}: {required.name}")
-        with open(ids_path, "r", encoding="utf-8") as handle:
+        with open(ids_path, encoding="utf-8") as handle:
             manifest = json.load(handle)
         index = faiss.read_index(str(faiss_path))
         return FaissStoredIndex(
@@ -132,7 +132,11 @@ def make_index_store(settings, vector_dir=None):
 
 def make_index_writer(settings, vector_dir):
     if getattr(settings, "vector_store", "faiss") == "qdrant":
-        from src.retrieval.qdrant_store import QdrantIndexWriter, corpus_from_path, namespace_from_path
+        from src.retrieval.qdrant_store import (
+            QdrantIndexWriter,
+            corpus_from_path,
+            namespace_from_path,
+        )
 
         location = _qdrant_location(settings)
         return QdrantIndexWriter(

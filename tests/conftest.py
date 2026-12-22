@@ -11,11 +11,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 @pytest.fixture
 def settings(tmp_path, monkeypatch):
     monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.setenv("LLM_CHAT_MODEL", "test-chat")
     monkeypatch.setenv("HOST", "127.0.0.1")
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("API_KEY", raising=False)
-    monkeypatch.delenv("LLM_BASE_URL", raising=False)
-    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     shutil.copytree(REPO_ROOT / "static", tmp_path / "static")
     (tmp_path / "templates").mkdir()
     shutil.copy2(REPO_ROOT / "templates" / "index.html", tmp_path / "templates" / "index.html")

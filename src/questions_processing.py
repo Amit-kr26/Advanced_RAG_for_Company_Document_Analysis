@@ -6,8 +6,21 @@ from pathlib import Path
 
 from src.llm import LLMClient
 from src.prompts import build_messages, sanitize_chunk_text
-from src.schemas import BooleanExtraction, NameExtraction, NamesExtraction, NumberExtraction
-from src.verification import _period_years, normalize_currency, parse_decimal, question_slots, verify_extraction
+from src.retrieval.expand import decompose, multi_query_retrieve, rewrite
+from src.retrieval.fusion import fuse
+from src.schemas import (
+    BooleanExtraction,
+    NameExtraction,
+    NamesExtraction,
+    NumberExtraction,
+)
+from src.verification import (
+    _period_years,
+    normalize_currency,
+    parse_decimal,
+    question_slots,
+    verify_extraction,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +44,13 @@ FILLER_WORDS = frozenset(
     "were what when which year usd eur gbp inr jpy chf cad aud cny hkd dollars euros pounds rupees yen".split()
 )
 USAGE_KEYS = ("input_tokens", "output_tokens", "total_tokens")
-# Tokens spent outside the answering call (planner, reranker) for the current question.
-_EXTRA_USAGE: ContextVar = ContextVar("extra_usage", default=None)
+# Per-question state: tokens spent outside the answering call, and the decomposed queries.
+_CALL: ContextVar = ContextVar("call", default=None)
+
+
+def _spent():
+    state = _CALL.get()
+    return None if state is None else state["usage"]
 
 
 def add_usage(total, usage):
@@ -93,10 +111,51 @@ class QuestionsProcessor:
 
     def _retrieve(self, question, top_n, document_ids=None):
         candidates = max(top_n, self.settings.rerank_candidates) if self.reranker is not None else top_n
-        chunks = self.retriever.retrieve(question, top_n=candidates, document_ids=document_ids)
+        queries = self._queries(question)
+        if len(queries) > 1:
+            chunks = multi_query_retrieve(self.retriever, queries, candidates, document_ids)
+        else:
+            chunks = self.retriever.retrieve(question, top_n=candidates, document_ids=document_ids)
         if self.reranker is not None:
-            chunks = self.reranker.rerank(question, chunks, top_n, usage=_EXTRA_USAGE.get())
+            chunks = self.reranker.rerank(question, chunks, top_n, usage=_spent())
         return chunks
+
+    def _queries(self, question):
+        """The question, plus its sub-queries when query expansion is on (planned once per call)."""
+        state = _CALL.get()
+        if not self.settings.query_expansion or state is None:
+            return [question]
+        if state["queries"] is None:
+            try:
+                queries, usage = decompose(self.llm, question)
+                add_usage(state["usage"], usage)
+            except Exception:
+                logger.warning("Query decomposition failed; searching with the question only", exc_info=True)
+                queries = []
+            state["queries"] = [question, *queries]
+        return state["queries"]
+
+    def _corrective(self, question, kind, result):
+        """One retry with a rewritten query when no verifiable answer came out."""
+        if result["status"] == "answered":
+            return result
+        try:
+            query, usage = rewrite(self.llm, question)
+            add_usage(_spent(), usage)
+            if not query:
+                return result
+            chunks = self._retrieve(question, 10)
+            chunks = fuse([self.retriever.retrieve(query, top_n=10), chunks], 10)
+            retry = self._single(question, kind, chunks=chunks)
+        except Exception:
+            logger.warning("Corrective retry failed; keeping the first result", exc_info=True)
+            return result
+        add_usage(_spent(), result.get("usage"))
+        if retry["status"] != "answered":
+            add_usage(_spent(), retry.get("usage"))
+            return result
+        retry["corrected"] = True
+        return retry
 
     def _format_context(self, chunks):
         blocks = []
@@ -650,18 +709,23 @@ class QuestionsProcessor:
         requested = (schema or "auto").strip().lower()
         if requested not in VALID_SCHEMAS:
             raise ValueError(f"Unsupported schema {schema!r}")
-        extra = {}
-        token = _EXTRA_USAGE.set(extra)
+        state = {"usage": {}, "queries": None}
+        token = _CALL.set(state)
         try:
             if requested == "agent":
                 result = self._agentic(question)
             else:
                 kind = infer_schema(question) if requested == "auto" else requested
-                result = self._comparative(question) if kind == "comparative" else self._single(question, kind)
+                if kind == "comparative":
+                    result = self._comparative(question)
+                else:
+                    result = self._single(question, kind)
+                    if self.settings.corrective_retry:
+                        result = self._corrective(question, kind, result)
         finally:
-            _EXTRA_USAGE.reset(token)
-        if extra:
-            result["usage"] = add_usage(add_usage({}, result.get("usage")), extra)
+            _CALL.reset(token)
+        if state["usage"]:
+            result["usage"] = add_usage(add_usage({}, result.get("usage")), state["usage"])
         return result
 
     def _agentic(self, question):
@@ -674,7 +738,7 @@ class QuestionsProcessor:
             raise ValueError(f"Agent planning failed: {exc}") from exc
         except Exception as exc:
             raise RuntimeError("Agent retrieval failed") from exc
-        add_usage(_EXTRA_USAGE.get(), agent.usage)
+        add_usage(_spent(), agent.usage)
         if not gathered:
             return {
                 "status": "not_found",
@@ -689,7 +753,7 @@ class QuestionsProcessor:
                 "path": "agent",
             }
         if self.reranker is not None and gathered:
-            gathered = self.reranker.rerank(question, gathered, min(len(gathered), 10), usage=_EXTRA_USAGE.get())
+            gathered = self.reranker.rerank(question, gathered, min(len(gathered), 10), usage=_spent())
         kind = infer_schema(question)
         if kind == "comparative":
             result = self._comparative(question, gathered=gathered)
