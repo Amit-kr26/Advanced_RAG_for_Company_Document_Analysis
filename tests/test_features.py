@@ -35,6 +35,7 @@ def test_render_highlights_quote_or_table_cells(tmp_path):
     assert image.startswith(b"\x89PNG") and highlighted
     assert render_page(pdf, 1, "| Revenue | 394,328 |")[1]
     assert not render_page(pdf, 1, "nothing like it")[1]
+    assert render_page(pdf, 1, "Revenue 2023: $ 394,328")[1]
     with pytest.raises(IndexError):
         render_page(pdf, 2)
     assert search_phrases("|---|:--|")[1] == []

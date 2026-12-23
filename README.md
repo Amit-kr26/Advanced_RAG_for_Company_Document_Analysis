@@ -84,7 +84,7 @@ See `.env.example` for the rest (chunking, upload limits, host and port).
 
 ## HTTP API
 
-Interactive documentation is served at `/docs`.
+The OpenAPI schema is served at `/openapi.json`.
 
 | Endpoint | Description |
 |---|---|

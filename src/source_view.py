@@ -17,7 +17,10 @@ def search_phrases(quote):
     """Quotes taken from markdown tables never match the page verbatim, so fall back to their cells."""
     text = str(quote or "").strip()
     cells = [cell.strip() for cell in re.split(r"[|\n]", text)]
-    return [text], [cell for cell in cells if len(cell) >= 3 and not set(cell) <= set("-: ")][:MAX_PHRASES]
+    cells = [cell for cell in cells if len(cell) >= 3 and not set(cell) <= set("-: ")]
+    # Figures with separators or decimals ("96,995") are distinctive; bare years are not.
+    figures = re.findall(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+", text)
+    return [text], [*cells, *figures][:MAX_PHRASES]
 
 
 def _find(textpage, phrase):

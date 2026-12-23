@@ -213,3 +213,15 @@ def test_corrupt_facts_db_falls_back(settings, tmp_path):
     result = processor.process_question("What were Acme total assets in 2022?", "number")
     assert result.get("path") != "facts_sql"
     assert llm.calls == 1
+
+
+def test_stacked_header_rows_become_one_column_label():
+    head = [{"text": "", "column_header": True}, {"text": "Years ended", "column_header": True}, {"text": "Years ended", "column_header": True}]
+    years = [{"text": ""}, {"text": "2023", "column_header": True}, {"text": "2022", "column_header": True}]
+    years[0] = {"text": "", "column_header": True}
+    body = [{"text": "Net income"}, {"text": "97"}, {"text": "99"}]
+    rows = table_rows({"json": {"data": {"grid": [head, years, body]}}})
+    assert [(label, column, raw) for label, column, raw, _value in rows] == [
+        ("Net income", "Years ended 2023", "97"),
+        ("Net income", "Years ended 2022", "99"),
+    ]

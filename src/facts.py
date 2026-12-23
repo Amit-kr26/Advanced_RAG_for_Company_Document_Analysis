@@ -66,15 +66,30 @@ def table_currency(context):
     return None
 
 
+def _header_depth(grid):
+    """Leading rows Docling marked as column headers (filings often stack two or three)."""
+    depth = 0
+    for row in grid:
+        filled = [cell for cell in row if isinstance(cell, dict) and str(cell.get("text") or "").strip()]
+        if not filled or not all(cell.get("column_header") for cell in filled):
+            break
+        depth += 1
+    return depth
+
+
 def table_rows(table):
     grid = (((table.get("json") or {}).get("data") or {}).get("grid")) or []
+    depth = min(_header_depth(grid), max(len(grid) - 1, 0)) or 1
     rows = [_cells(row) for row in grid]
-    rows = [row for row in rows if any(cell for cell in row)]
-    if len(rows) < 2:
+    header = [
+        " ".join(dict.fromkeys(row[column] for row in rows[:depth] if column < len(row) and row[column]))
+        for column in range(max((len(row) for row in rows), default=0))
+    ]
+    body = [row for row in rows[depth:] if any(cell for cell in row)]
+    if not body:
         return []
-    header = rows[0]
     extracted = []
-    for row in rows[1:]:
+    for row in body:
         row_label = next((cell for cell in row if cell and parse_decimal(cell) is None), row[0] if row else "")
         if not row_label:
             continue

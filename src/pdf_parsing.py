@@ -248,7 +248,7 @@ class JsonReportProcessor:
         metainfo['footnotes_amount'] = len([t for t in (data.get('texts') or []) if isinstance(t, dict) and t.get('label') == 'footnote'])
         return metainfo
 
-    def expand_groups(self, body_children, groups, _depth=0, _seen=None):
+    def expand_groups(self, body_children, groups, data=None, _depth=0, _seen=None):
         if groups is None:
             groups = []
         if _seen is None:
@@ -279,7 +279,7 @@ class JsonReportProcessor:
                     group_id = ref_num
                     group_name = group.get('name', '') or ''
                     group_label = group.get('label', '') or ''
-                    nested = self.expand_groups(group.get('children') or [], groups, _depth + 1, _seen | {ref_num})
+                    nested = self.expand_groups(group.get('children') or [], groups, data, _depth + 1, _seen | {ref_num})
                     for child in nested:
                         if not isinstance(child, dict):
                             continue
@@ -290,6 +290,12 @@ class JsonReportProcessor:
                         expanded_children.append(child_copy)
                 else:
                     expanded_children.append(item)
+                    # Headings (DOCX, HTML) and tables (captions) nest further content.
+                    # Picture children are read by _process_picture_block.
+                    nodes = (data or {}).get(ref_type) or []
+                    if ref_type in ('texts', 'tables') and 0 <= ref_num < len(nodes) and _depth <= 10:
+                        children = nodes[ref_num].get('children') or []
+                        expanded_children.extend(self.expand_groups(children, groups, data, _depth + 1, _seen))
             else:
                 expanded_children.append(item)
         return expanded_children
@@ -344,7 +350,7 @@ class JsonReportProcessor:
         tables = data.get('tables') or []
         pictures = data.get('pictures') or []
         groups = data.get('groups', [])
-        expanded_body_children = self.expand_groups(body_children, groups)
+        expanded_body_children = self.expand_groups(body_children, groups, data)
         for item in expanded_body_children:
             if isinstance(item, dict) and '$ref' in item:
                 ref = item['$ref']

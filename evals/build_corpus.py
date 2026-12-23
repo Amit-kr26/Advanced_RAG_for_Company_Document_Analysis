@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 
 from src.config import Settings
+from src.pdf_parsing import _file_sha256
 from src.pipeline import Pipeline
 from src.store import CorpusStore
 
@@ -20,7 +21,10 @@ def main():
     corpus_id = store.new_corpus_id()
     version_dir = store.version_dir(corpus_id, 1)
     store.write_manifest(corpus_id, 1, CorpusStore.new_manifest(corpus_id, 1, "eval", settings.public_snapshot()))
-    shutil.copytree(ROOT / "data" / "eval_docs", version_dir / "raw", dirs_exist_ok=True)
+    (version_dir / "raw").mkdir(parents=True, exist_ok=True)
+    for source in sorted((ROOT / "data" / "eval_docs").glob("*.pdf")):
+        # Same naming as uploads: the content hash links a citation back to its file.
+        shutil.copy2(source, version_dir / "raw" / f"{source.stem}-{_file_sha256(source)[:12]}.pdf")
     documents = Pipeline(settings).build(version_dir, parsed_from=args.parsed)
     manifest = store.load_manifest(corpus_id, 1)
     manifest.update(documents=documents, status="ready", stage="ready")
