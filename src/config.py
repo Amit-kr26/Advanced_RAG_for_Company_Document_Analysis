@@ -205,7 +205,7 @@ class Settings:
             max_context_chars=_env_int("MAX_CONTEXT_CHARS", 24000, minimum=1000),
             chunk_size_tokens=_env_int("CHUNK_SIZE_TOKENS", 300, minimum=32),
             chunk_overlap_tokens=_env_int("CHUNK_OVERLAP_TOKENS", 50, minimum=0),
-            parse_workers=_env_int("PARSE_WORKERS", 4, minimum=1),
+            parse_workers=_env_int("PARSE_WORKERS", 1, minimum=1),
             parse_batch_size=_env_int("PARSE_BATCH_SIZE", 2, minimum=1),
             max_files=_env_int("MAX_FILES", 10, minimum=1),
             max_file_size_mb=_env_int("MAX_FILE_SIZE_MB", 20, minimum=1),

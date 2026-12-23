@@ -1,19 +1,23 @@
 import asyncio
 import copy
+import json
 import logging
 import threading
+import time
 from collections import OrderedDict
 from dataclasses import dataclass
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from src.api.middleware import AppError, check_limits, problem
 from src.questions_processing import QuestionsProcessor
 from src.retrieval import VectorRetriever
 from src.retrieval.index_store import make_index_store
+from src.source_view import render_page
 from src.store import validate_corpus_id
 
 logger = logging.getLogger(__name__)
@@ -127,9 +131,9 @@ class RouterDeps:
     jobs: object
     cache: ProcessorCache
     limiters: object
-    templates: object
     require_api_key: object
     answer_cache: AnswerCache
+    metrics: object
 
 
 def build_router(deps: RouterDeps):
@@ -137,7 +141,6 @@ def build_router(deps: RouterDeps):
     store = deps.store
     jobs = deps.jobs
     limiters = deps.limiters
-    templates = deps.templates
     require_api_key = deps.require_api_key
 
     router = APIRouter()
@@ -182,8 +185,11 @@ def build_router(deps: RouterDeps):
         return {"ready": True, "corpora": len(corpora)}
 
     @router.get("/", response_class=HTMLResponse)
-    async def home(request: Request):
-        return templates.TemplateResponse(request, "index.html", {"max_question_chars": settings.max_question_chars})
+    async def home():
+        index = Path(settings.base_dir) / "frontend" / "dist" / "index.html"
+        if not index.is_file():
+            return HTMLResponse("<p>UI not built. Run <code>npm ci && npm run build</code> in <code>frontend/</code>.</p>")
+        return FileResponse(index)
 
     @router.post("/api/v1/corpora", status_code=202)
     async def api_create_corpus(request: Request, files: list[UploadFile] = File(...), _auth=Depends(require_api_key)):
@@ -269,27 +275,124 @@ def build_router(deps: RouterDeps):
             logger.exception("Corpus loading failed")
             raise AppError(502, "provider_error", "Corpus loading failed") from None
 
-    async def ask_corpus(corpus_id: str, payload: QuestionRequest, request: Request):
-        processor, version = await load_processor(corpus_id)
+    async def ask_corpus(corpus_id: str, payload: QuestionRequest, request: Request, on_event=None, loaded=None):
+        processor, version = loaded or await load_processor(corpus_id)
+        started = time.perf_counter()
+        marks = []
+
+        def record_event(stage, detail):
+            marks.append((stage, time.perf_counter()))
+            if on_event is not None:
+                on_event(stage, detail)
+
         cache_key = (corpus_id, version, payload.question.strip(), (payload.schema_ or "auto").lower())
         cached = deps.answer_cache.get(cache_key)
         if cached is not None:
             result = copy.deepcopy(cached)
             result["request_id"] = request.state.request_id
             result["cached"] = True
-            return result
+            result["usage"] = {}
+        else:
+            try:
+                result = await run_in_threadpool(processor.process_question, payload.question, payload.schema_ or "auto", record_event)
+            except ValueError as exc:
+                raise AppError(400, "invalid_question", str(exc)) from None
+            except RuntimeError:
+                logger.exception("Question processing failed")
+                raise AppError(502, "provider_error", "Model provider failed") from None
+            result["corpus_id"] = corpus_id
+            result["corpus_version"] = version
+            result["request_id"] = request.state.request_id
+            deps.answer_cache.put(cache_key, result)
+        finished = time.perf_counter()
+        stages = {}
+        for (stage, start), (_next, end) in zip(marks, [*marks[1:], ("done", finished)]):
+            stages[stage] = stages.get(stage, 0.0) + (end - start) * 1000
         try:
-            result = await run_in_threadpool(processor.process_question, payload.question, payload.schema_ or "auto")
-        except ValueError as exc:
-            raise AppError(400, "invalid_question", str(exc)) from None
-        except RuntimeError:
-            logger.exception("Question processing failed")
-            raise AppError(502, "provider_error", "Model provider failed") from None
-        result["corpus_id"] = corpus_id
-        result["corpus_version"] = version
-        result["request_id"] = request.state.request_id
-        deps.answer_cache.put(cache_key, result)
+            await run_in_threadpool(deps.metrics.record, result, (finished - started) * 1000, stages)
+        except Exception:
+            logger.warning("Could not record metrics", exc_info=True)
         return result
+
+    def sse(event, data):
+        return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+    @router.post("/api/v1/corpora/{corpus_id}/questions/stream")
+    async def api_ask_stream(corpus_id: str, payload: QuestionRequest, request: Request, _auth=Depends(require_api_key)):
+        check_limits(request, limiters.ask, settings)
+        # Load before the response starts so an unknown corpus is still a plain 404.
+        loaded = await load_processor(corpus_id)
+        loop = asyncio.get_running_loop()
+        queue = asyncio.Queue()
+
+        def on_event(stage, detail):
+            loop.call_soon_threadsafe(queue.put_nowait, sse("stage", {"stage": stage, "detail": detail}))
+
+        async def work():
+            try:
+                queue.put_nowait(sse("result", await ask_corpus(corpus_id, payload, request, on_event, loaded)))
+            except AppError as exc:
+                queue.put_nowait(sse("error", {"code": exc.code, "message": exc.message}))
+            except Exception:
+                logger.exception("Streaming question failed")
+                queue.put_nowait(sse("error", {"code": "internal_error", "message": "Internal server error"}))
+            finally:
+                queue.put_nowait(None)
+
+        async def events():
+            task = asyncio.create_task(work())
+            while (item := await queue.get()) is not None:
+                yield item
+            await task
+
+        return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
+
+    @router.get("/api/v1/metrics")
+    async def api_metrics(request: Request, _auth=Depends(require_api_key)):
+        check_limits(request, limiters.ask, settings)
+        return await run_in_threadpool(deps.metrics.summary)
+
+    def find_source(corpus_id, document_id, version):
+        version = version or store.current_version(corpus_id)
+        if version is None:
+            return None
+        manifest = store.load_manifest(corpus_id, version)
+        for document in manifest.get("documents", []):
+            digest = str(document.get("sha256") or "")[:12]
+            if document.get("document_id") != document_id or not digest:
+                continue
+            raw_dir = store.version_dir(corpus_id, version) / "raw"
+            return next((path for path in raw_dir.iterdir() if digest in path.stem), None)
+        return None
+
+    @router.get("/api/v1/corpora/{corpus_id}/documents/{document_id}/pages/{page}")
+    async def api_page_image(
+        corpus_id: str,
+        document_id: str,
+        page: int,
+        request: Request,
+        quote: str = "",
+        version: int | None = None,
+        _auth=Depends(require_api_key),
+    ):
+        check_limits(request, limiters.poll, settings)
+        try:
+            validate_corpus_id(corpus_id)
+        except ValueError:
+            raise AppError(400, "invalid_corpus", "Invalid corpus id") from None
+        try:
+            path = await run_in_threadpool(find_source, corpus_id, document_id, version)
+        except (ValueError, OSError):
+            path = None
+        if path is None:
+            raise AppError(404, "document_not_found", "Document not found")
+        if path.suffix.lower() != ".pdf":
+            raise AppError(415, "no_preview", "Page preview is only available for PDF documents")
+        try:
+            image, highlighted = await run_in_threadpool(render_page, path, page, quote[:500])
+        except IndexError:
+            raise AppError(404, "page_not_found", "Page not found") from None
+        return Response(image, media_type="image/png", headers={"X-Highlighted": str(int(highlighted)), "Cache-Control": "private, max-age=300"})
 
     @router.post("/api/v1/corpora/{corpus_id}/questions")
     async def api_ask(corpus_id: str, payload: QuestionRequest, request: Request, _auth=Depends(require_api_key)):

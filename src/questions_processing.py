@@ -53,6 +53,13 @@ def _spent():
     return None if state is None else state["usage"]
 
 
+def emit(stage, detail=""):
+    """Report pipeline progress to the caller of process_question, if it asked."""
+    state = _CALL.get()
+    if state is not None and state["on_event"] is not None:
+        state["on_event"](stage, detail)
+
+
 def add_usage(total, usage):
     for key in USAGE_KEYS:
         total[key] = total.get(key, 0) + int((usage or {}).get(key) or 0)
@@ -112,11 +119,13 @@ class QuestionsProcessor:
     def _retrieve(self, question, top_n, document_ids=None):
         candidates = max(top_n, self.settings.rerank_candidates) if self.reranker is not None else top_n
         queries = self._queries(question)
+        emit("retrieve", f"{len(queries)} queries" if len(queries) > 1 else "")
         if len(queries) > 1:
             chunks = multi_query_retrieve(self.retriever, queries, candidates, document_ids)
         else:
             chunks = self.retriever.retrieve(question, top_n=candidates, document_ids=document_ids)
         if self.reranker is not None:
+            emit("rerank", f"{len(chunks)} candidates")
             chunks = self.reranker.rerank(question, chunks, top_n, usage=_spent())
         return chunks
 
@@ -126,6 +135,7 @@ class QuestionsProcessor:
         if not self.settings.query_expansion or state is None:
             return [question]
         if state["queries"] is None:
+            emit("plan")
             try:
                 queries, usage = decompose(self.llm, question)
                 add_usage(state["usage"], usage)
@@ -140,6 +150,7 @@ class QuestionsProcessor:
         if result["status"] == "answered":
             return result
         try:
+            emit("retry", "rewriting the query")
             query, usage = rewrite(self.llm, question)
             add_usage(_spent(), usage)
             if not query:
@@ -358,6 +369,7 @@ class QuestionsProcessor:
         if kind == "number" and chunks is None:
             fact_answer = self._facts_lookup(question)
             if fact_answer is not None:
+                emit("facts", "exact table cell")
                 return fact_answer
         if chunks is None:
             try:
@@ -391,6 +403,7 @@ class QuestionsProcessor:
                 "retrieval": retrieval_meta,
             }
         system, user = build_messages(question, context, kind)
+        emit("extract", f"{len(used)} passages")
         try:
             extraction, usage = self.llm.extract(system, user, SCHEMA_BY_KIND[kind])
         except Exception as exc:
@@ -407,6 +420,7 @@ class QuestionsProcessor:
                 "comparative": None,
                 "retrieval": retrieval_meta,
             }
+        emit("verify")
         verification = verify_extraction(extraction, used, question)
         cited = None
         for chunk in used:
@@ -545,6 +559,7 @@ class QuestionsProcessor:
                 entries.append(entry)
                 continue
             system, user = build_messages(question, context, "number")
+            emit("extract", label)
             try:
                 extraction, usage = self.llm.extract(system, user, NumberExtraction)
             except Exception as exc:
@@ -700,7 +715,7 @@ class QuestionsProcessor:
             "retrieval": retrieval_meta,
         }
 
-    def process_question(self, question, schema="auto"):
+    def process_question(self, question, schema="auto", on_event=None):
         if not isinstance(question, str) or not question.strip():
             raise ValueError("Question must not be empty")
         question = question.strip()
@@ -709,7 +724,7 @@ class QuestionsProcessor:
         requested = (schema or "auto").strip().lower()
         if requested not in VALID_SCHEMAS:
             raise ValueError(f"Unsupported schema {schema!r}")
-        state = {"usage": {}, "queries": None}
+        state = {"usage": {}, "queries": None, "on_event": on_event}
         token = _CALL.set(state)
         try:
             if requested == "agent":
@@ -731,7 +746,7 @@ class QuestionsProcessor:
     def _agentic(self, question):
         from src.agent import MultiHopAgent
 
-        agent = MultiHopAgent(self.llm, self.retriever, max_steps=self.settings.agent_max_steps)
+        agent = MultiHopAgent(self.llm, self.retriever, max_steps=self.settings.agent_max_steps, on_query=lambda query: emit("hop", query))
         try:
             gathered = agent.gather(question)
         except ValueError as exc:

@@ -55,7 +55,7 @@ class Pipeline:
     def _json_files(directory):
         return sorted(Path(directory).glob("*.json"))
 
-    def build(self, version_dir, progress=None):
+    def build(self, version_dir, progress=None, parsed_from=None):
         def report(stage):
             if progress is not None:
                 progress(stage)
@@ -90,6 +90,9 @@ class Pipeline:
             directory.mkdir(parents=True, exist_ok=True)
         report("parsing")
         logger.info("Parsing %d documents (%d docling, %d csv)", len(source_files), len(docling_files), len(csv_files))
+        if parsed_from is not None:
+            shutil.copytree(parsed_from, parsed_dir, dirs_exist_ok=True)
+            docling_files, csv_files = [], []
         if docling_files:
             DoclingParser(workers=self.settings.parse_workers, batch_size=self.settings.parse_batch_size).parse(docling_files, parsed_dir)
         if csv_files:

@@ -37,10 +37,12 @@ class FakeProcessor:
     def __init__(self, settings, version_dir, documents, llm):
         self.documents = documents
 
-    def process_question(self, question, schema="auto"):
+    def process_question(self, question, schema="auto", on_event=None):
         type(self).calls += 1
         if question == "boom":
             raise RuntimeError("provider down")
+        if on_event is not None:
+            on_event("retrieve", "")
         if question == "bad":
             raise ValueError("Question is too long")
         return {

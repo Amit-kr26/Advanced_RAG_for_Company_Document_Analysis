@@ -1,176 +1,118 @@
-# Advanced RAG for Company Document Analysis
+# Evidence Desk
 
-Upload annual-report PDFs (or CSV/DOCX/HTML), build a searchable corpus, and ask questions that are answered only from retrieved evidence — with citations, verification, and deterministic comparisons.
+Ask questions about annual reports and get answers you can check. Every answer is extracted with a verbatim quote, verified in code against the cited chunk, and linked to the highlighted source page.
 
-## How it works
+PDF, CSV, DOCX and HTML in. FastAPI and React. Works with any chat model behind an OpenAI-compatible API; embeddings and reranking run locally.
 
-1. **Parse** — Docling converts each PDF to structured JSON (text blocks, tables with grids, pictures metadata).
-2. **Merge** — parsed blocks become clean page text with markdown tables grouped with their headers and footnotes.
-3. **Chunk** — pages are split into token-bounded chunks. Markdown tables stay intact (oversized tables are row-split with headers repeated), and each chunk carries its section heading as context.
-4. **Embed** — chunks are embedded with the configured embedding model and stored in per-document FAISS indexes, each with an ID manifest that is validated (model, dimensions, chunk count, chunk IDs) before use.
-5. **Retrieve** — dense vector search and BM25 are fused with reciprocal rank fusion, de-duplicated, and gated by minimum similarity or a strong lexical (BM25) match.
-6. **Answer** — the model extracts a typed, evidence-carrying answer (verbatim quote, chunk ID, page, raw and normalized value, currency, scale, fiscal period). Deterministic verification checks that the quote supports the value in the cited chunk, plus page, scale arithmetic, currency, and period before the answer is accepted. Comparative questions extract one verified value per company (same metric and period) and pick the winner in code; incomplete comparisons are reported as `partial`.
+<!-- screenshots -->
 
-Corpora are versioned: each upload builds a new immutable version offline and publishes it atomically, so a failed build never disturbs the previously published corpus.
+## Retrieval and answering techniques
+
+| Technique | What it does | Switch |
+|---|---|---|
+| Table-aware, heading-aware chunking | Tables stay intact; oversized ones are row-split with headers repeated | always on |
+| Hybrid retrieval | Dense vectors and BM25 fused with reciprocal rank fusion, near-duplicates removed | always on |
+| Cross-encoder reranking | A local cross-encoder reorders 50 candidates | `RERANKER=cross-encoder` (or `llm`) |
+| Contextual retrieval | A model writes one situating sentence per chunk, indexed with it | `CONTEXTUAL_RETRIEVAL` |
+| Query decomposition | Compound questions become several searches, fused | `QUERY_EXPANSION` |
+| Corrective retry | If no verifiable answer comes out, the query is rewritten and tried once more | `CORRECTIVE_RETRY` |
+| Parent expansion | Adds neighbouring chunks from the same page | `PARENT_EXPANSION` |
+| Multi-hop agent | Bounded plan, retrieve, answer loop | schema `agent` |
+| Structured facts path | Unambiguous table cells are answered from SQLite without a model call | always on |
+| Deterministic verification | Quote, page, scale arithmetic, currency and period are checked in code | always on |
+
+## Evaluation
+
+<!-- results -->
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    U[Upload PDFs] --> V[Versioned corpus dir]
-    V --> P[Docling parse]
-    P --> M[Merge page text]
-    M --> C[Table and heading aware chunks]
-    C --> F[Facts SQLite]
-    C --> E[Embeddings FAISS or Qdrant]
-    E --> R[Hybrid dense plus BM25 RRF]
-    R --> X[Optional reranker]
-    X --> A[Answer path: facts SQL, one-shot extraction, agent loop]
-    A --> K[Deterministic verification]
-    K --> O[Answer with citations and usage]
+    UI[React UI] -->|REST and SSE| API[FastAPI]
+    API -->|build job| Q[(Redis)]
+    Q --> W[Worker]
+    W --> P[Docling parse] --> C[Chunk] --> E[Embed] --> V[(Qdrant or FAISS)]
+    C --> F[(Facts SQLite)]
+    API --> R[Hybrid search] --> V
+    R --> X[Rerank] --> A[Extract] --> K[Verify] --> API
+    F --> A
+    A --> M[Chat model]
 ```
 
-## Design decisions
+Corpora are versioned: each upload builds a new immutable version and publishes it with an atomic pointer swap, so a failed build never disturbs the published one.
 
-| Decision | Alternative | Why | Cost |
-|---|---|---|---|
-| Versioned corpus dirs with atomic pointer swap | Replace files in place | Failed builds never disturb the published corpus; rollback is a pointer move | Extra disk per version |
-| Per-document FAISS files plus chunk manifests | One merged index | Simple, inspectable, per-document rebuilds; fine at demo scale | Linear scan across documents at query time |
-| Hybrid dense + BM25 with RRF | Dense only | Financial questions hinge on exact numbers and names that dense embeddings blur | Slightly more memory per corpus |
-| Evidence-carrying extraction + deterministic verification | Trust the LLM output | Quotes, pages, scale arithmetic, currency and period are checked in code before an answer is accepted | Stricter answers, occasional rejections |
-| Per-company comparative extraction with a code-side winner | One LLM comparison call | Values cannot be swapped across companies; ties and currency mismatches become explicit | N model calls per comparison |
-| Structured facts SQL path before the LLM | Always RAG | Exact table cells answer deterministically and auditably | Heuristic metric matching; falls back when ambiguous |
-| Provider-generic LLM client via env | Provider-specific SDK branches | Any OpenAI-compatible endpoint works without code changes | Assumes OpenAI-compatible API shape |
-| Single-process job runner | Queue and workers | Honest for a local deployment; no Redis dependency | No multi-worker support; documented |
+## Run with Docker
 
-## Limitations
+```bash
+cp .env.example .env    # set LLM_BASE_URL, LLM_API_KEY, LLM_CHAT_MODEL
+docker compose up --build
+```
 
-- Single-process job registry and rate limiters; multi-worker or multi-replica deployments are not supported.
-- English-only financial documents; OCR quality on scanned PDFs is not surfaced per page.
-- Per-document FAISS files are scanned linearly across documents.
-- The context budget is measured in characters, not model tokens.
-- The Docling pin is old; upgrading requires re-validating parsing on real reports.
+Starts `api`, `worker`, `redis` and `qdrant`; open http://127.0.0.1:8000. Models are downloaded on first use into `./data/models`, so the first build takes noticeably longer. The API is published on loopback only; set `API_KEY` before exposing it.
 
-## Setup
+## Run locally
 
-Requires Python 3.11 or 3.12 (pinned dependencies do not yet support newer versions).
+Needs Python 3.12 or 3.13, [uv](https://docs.astral.sh/uv/) and Node 24. Redis is optional: without `REDIS_URL`, builds run inside the API process.
 
 ```bash
 cp .env.example .env
-uv sync --no-group dev   # uv.lock is the canonical dependency set
-# or: pip install -r requirements.txt
+uv sync
+(cd frontend && npm ci && npm run build)
+uv run python app.py
 ```
 
-Docker: `docker compose up --build` (mounts `./data` for corpus storage).
+For UI development, `npm run dev` in `frontend/` proxies `/api` to port 8000.
 
-The LLM layer is provider-generic and configured entirely through `.env`. Any OpenAI-compatible endpoint works (OpenAI, a Gemini OpenAI-compatible endpoint, a local server such as Ollama or vLLM) by setting `LLM_BASE_URL`. Models are never hardcoded in call paths: `LLM_CHAT_MODEL` and `LLM_EMBEDDING_MODEL` select them. Legacy names (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `ANSWERING_MODEL`, `EXTRACT_MODEL`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, `OPENAI_TIMEOUT_S`) are accepted as fallbacks. Settings are loaded from `.env` in the project root automatically.
+## Configuration
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `LLM_API_KEY` | required | API key for the configured endpoint |
-| `LLM_BASE_URL` | OpenAI default | API base URL of any OpenAI-compatible provider |
-| `LLM_CHAT_MODEL` | `gpt-4o-2024-08-06` | Model used for extraction |
-| `LLM_EMBEDDING_MODEL` | `text-embedding-3-large` | Embedding model (must match when querying an existing corpus) |
-| `LLM_EMBEDDING_DIMENSIONS` | provider native | Truncated embedding size, if supported |
+| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_CHAT_MODEL` | required | Chat model endpoint |
 | `LLM_TIMEOUT_S` | `60` | Per-call timeout |
-| `MIN_SIMILARITY` | `0.10` | Minimum cosine similarity for evidence |
-| `RERANKER` | `none` | `llm` reorders over-retrieved candidates with a listwise LLM ranking before answering |
-| `RERANK_CANDIDATES` | `50` | Candidate pool size fed to the reranker |
-| `VECTOR_STORE` | `faiss` | `qdrant` switches vector storage to Qdrant (install the extra: `uv sync --extra qdrant` or `pip install qdrant-client`) |
-| `QDRANT_URL` / `QDRANT_PATH` | empty / `data/qdrant` | Qdrant server URL, or a local persistence path |
-| `MAX_CONTEXT_CHARS` | `24000` | Context budget per question |
-| `CHUNK_SIZE_TOKENS` / `CHUNK_OVERLAP_TOKENS` | `300` / `50` | Chunking |
-| `PARSE_WORKERS` / `PARSE_BATCH_SIZE` | `4` / `2` | PDF parsing parallelism |
-| `LOG_LEVEL` | `INFO` | Logging verbosity |
-| `MAX_FILES` / `MAX_FILE_SIZE_MB` / `MAX_TOTAL_MB` | `10` / `20` / `100` | Upload limits, enforced while streaming (PDF, CSV, DOCX, HTML) |
-| `MAX_QUESTION_CHARS` | `4000` | Question length limit |
-| `RATE_LIMIT_PER_MINUTE` | `60` | Per-client budget: questions get this rate, uploads one sixth of it, job polling five times it |
-| `TOKENIZER_ENCODING` | `o200k_base` | Tokenizer used to measure chunk sizes |
-| `TRUST_PROXY` | `false` | Honor `X-Forwarded-For` for rate limiting (only behind a trusted proxy) |
-| `API_KEY` | empty (disabled) | If set, callers must send it as the `X-API-Key` header |
-| `HOST` / `PORT` | `127.0.0.1` / `8000` | Bind address |
+| `EMBEDDING_BACKEND` | `local` | `local` (ONNX on CPU) or `api` (`/embeddings` endpoint) |
+| `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | Required for `api`; changing it requires rebuilding corpora |
+| `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY` | chat values | Used when the backend is `api` |
+| `RERANKER`, `RERANKER_MODEL`, `RERANK_CANDIDATES` | `none`, MiniLM cross-encoder, `50` | Reranking |
+| `VECTOR_STORE`, `QDRANT_URL`, `QDRANT_PATH` | `faiss` | `qdrant` needs `uv sync --extra qdrant` |
+| `REDIS_URL` | empty | Enables the build worker and shared rate limits |
+| `PARSE_WORKERS` | `1` | Parallel PDF parsers; each needs about 2 GB of RAM |
+| `API_KEY` | empty | If set, callers send it as `X-API-Key` |
+| `RATE_LIMIT_PER_MINUTE` | `60` | Per client; uploads get a sixth, job polling five times |
 
-## Run
-
-```bash
-python app.py
-```
-
-Open `http://127.0.0.1:8000/`, upload PDFs, wait for processing to finish, then ask questions. For comparisons, quote company names: `Which company had higher revenue in 2022, "Apple" or "Microsoft"?`
+See `.env.example` for the rest (chunking, upload limits, host and port).
 
 ## HTTP API
 
+Interactive documentation is served at `/docs`.
+
 | Endpoint | Description |
 |---|---|
-| `GET /` | Web UI |
-| `GET /healthz` | Liveness: process up and config loaded (corpus count included when no API key is set) |
-| `GET /readyz` | Readiness: data directory can be created (corpus count included when no API key is set) |
-| `POST /api/v1/corpora` | Upload PDFs (`files`), returns `202 {corpus_id, job_id, version}` |
-| `POST /api/v1/corpora/{corpus_id}/versions` | Add PDFs as a new corpus version |
-| `GET /api/v1/corpora` | List corpora with document metadata |
-| `GET /api/v1/corpora/{corpus_id}` | Corpus manifest for the published version |
-| `DELETE /api/v1/corpora/{corpus_id}` | Delete a corpus and all its versions |
-| `GET /api/v1/jobs/{job_id}` | Build job status and stage (`queued`, `parsing`, `merging`, `chunking`, `embedding`, `ready`, `failed`) |
-| `POST /api/v1/corpora/{corpus_id}/questions` | JSON `{question, schema?}` → `{status, schema, final_answer, reasoning_summary, citations, verification, comparative, usage}` |
-| `POST /api/v1/corpora/{corpus_id}/batch-questions` | JSON `{questions: [..], schema?}` → per-question results (max 50) |
-| `POST /api/v1/ask` | Same, against the most recent corpus |
-| `POST /upload_pdfs/` / `POST /ask_question/` | HTML-fragment adapters for form clients |
+| `POST /api/v1/corpora` | Upload files; returns `202 {corpus_id, job_id, version}` |
+| `POST /api/v1/corpora/{id}/versions` | Add files as a new version |
+| `GET /api/v1/corpora`, `GET`/`DELETE /api/v1/corpora/{id}` | List, inspect, delete |
+| `GET /api/v1/jobs/{job_id}` | Build status and stage |
+| `POST /api/v1/corpora/{id}/questions` | `{question, schema?}`; `schema` is `auto`, `number`, `name`, `names`, `boolean`, `comparative` or `agent` |
+| `POST /api/v1/corpora/{id}/questions/stream` | Same, as server-sent `stage`, `result` and `error` events |
+| `POST /api/v1/corpora/{id}/batch-questions` | Up to 50 questions |
+| `GET /api/v1/corpora/{id}/documents/{doc}/pages/{n}?quote=` | Highlighted page image |
+| `GET /api/v1/metrics` | Latency by stage, tokens, outcomes |
 
-`schema` is one of `auto` (inferred from the question), `number`, `name`, `names`, `boolean`, `comparative`, `agent` (bounded multi-hop retrieval loop; comparative questions inside it delegate to the comparative path). Numeric questions may be answered by the deterministic facts SQL path when a single unambiguous table cell matches; those responses carry `path: "facts_sql"`. Answers carry `status` (`answered`, `partial`, `not_found`, `invalid_evidence`), `citations` with document, page, chunk ID, quote, and score, plus `corpus_id`, `corpus_version`, and `request_id`. Comparative answers include per-company values, currencies, periods, and exclusion reasons, with the winner selected deterministically.
-
-JSON endpoints use a single error shape: `{"error": {"code", "message", "request_id"}}`. The HTML-fragment adapters return HTML error fragments instead.
-
-Programmatic use:
+## Development
 
 ```bash
-RESP=$(curl -s -F files=@report.pdf http://127.0.0.1:8000/api/v1/corpora)
-CORPUS_ID=$(echo "$RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["corpus_id"])')
-JOB_ID=$(echo "$RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["job_id"])')
-while :; do
-  STATUS=$(curl -s http://127.0.0.1:8000/api/v1/jobs/$JOB_ID | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')
-  [ "$STATUS" = "ready" ] && break
-  [ "$STATUS" = "failed" ] && exit 1
-  sleep 2
-done
-curl -s -H 'Content-Type: application/json' \
-  -d '{"question": "What was total revenue in 2022?", "schema": "number"}' \
-  http://127.0.0.1:8000/api/v1/corpora/$CORPUS_ID/questions
+uv run pytest && uv run ruff check .
+cd frontend && npm test && npm run build
 ```
 
-## Evaluation
+## Limitations
 
-`evals/run_eval.py` scores a running server against a golden set (JSONL, one item per line):
-`{"question": ..., "schema": "number", "gold_answer": 1234, "gold_pages": [12], "gold_evidence": [{"document_id": "...", "page": 12}], "unanswerable": false, "tolerance": 0.01}`.
+- English financial documents; OCR quality on scanned pages is not reported.
+- One build at a time. More workers need per-corpus locking first.
+- The retriever loads a corpus's chunks and BM25 index into API memory.
+- The context budget is measured in characters, not model tokens.
+- Verification shows that a value appears in the quoted evidence, not that it is the right line item for the question.
 
-```bash
-python evals/run_eval.py --corpus-id <id> --golden evals/golden.jsonl --out evals/results.md
-```
+## License
 
-It reports per schema: answered rate, accuracy (numeric tolerance or list equality), abstention accuracy on unanswerable items, citation accuracy against gold pages, p50 latency, and - when `gold_evidence` is provided - retrieval Recall@10 and MRR@10 against the retrieval diagnostics returned with each answer.
-
-## Layout
-
-- `app.py` - thin entrypoint that builds the app from settings
-- `src/api/` - FastAPI factory (`app.py`), routes, middleware, job manager (versioned builds, streaming uploads, auth, rate limiting)
-- `src/config.py` - single validated settings object built from `.env`
-- `src/store.py` - versioned corpus storage with atomic publishing
-- `src/parsing/` - parser interface, Docling adapter (PDF/DOCX/HTML) and CSV table adapter
-- `src/pdf_parsing.py` - Docling conversion internals used by the parser adapter
-- `src/parsed_reports_merging.py` - page text preparation with table grouping
-- `src/text_splitter.py` - table-aware, heading-aware chunking
-- `src/ingestion.py` - embedding and FAISS index creation with alignment guarantees
-- `src/retrieval/` - retriever protocol, hybrid dense + BM25 retrieval with rank fusion
-- `src/llm.py` - provider-generic LLM client (chat extraction and embeddings)
-- `src/prompts.py` - extraction instructions per answer kind
-- `src/schemas.py` - evidence-carrying extraction schemas
-- `src/verification.py` - deterministic quote/page/scale/currency/period checks
-- `src/questions_processing.py` - question routing, schema inference, per-company comparison
-- `src/pipeline.py` - parse -> merge -> chunk -> embed orchestration
-- `evals/` - golden-set evaluation runner and metrics
-- `tests/` - pytest suite
-- `Dockerfile`, `docker-compose.yml` - container build (uv-based) and compose stack
-- `templates/`, `static/` - web UI (no third-party runtime assets)
-
-## Data layout
-
-Runtime state lives under `data/corpora/<corpus_id>/v<n>/` (`raw/`, `parsed/`, `merged/`, `chunked/`, `vector_dbs/`, `manifest.json`, `job.json`). The published version is selected by an atomically-swapped `current.json` pointer. The `data/` directory is git-ignored; delete it to reset the application to an empty state.
+MIT

@@ -16,7 +16,7 @@ class AgentStep(BaseModel):
 
 
 class MultiHopAgent:
-    def __init__(self, llm, retriever, max_steps=3, per_query_top_n=5):
+    def __init__(self, llm, retriever, max_steps=3, per_query_top_n=5, on_query=None):
         if max_steps < 1:
             raise ValueError("max_steps must be >= 1")
         self.llm = llm
@@ -24,6 +24,7 @@ class MultiHopAgent:
         self.max_steps = max_steps
         self.per_query_top_n = per_query_top_n
         self.usage = {}
+        self.on_query = on_query
 
     def gather(self, question):
         collected = []
@@ -40,6 +41,8 @@ class MultiHopAgent:
             for query in decision.queries[:2]:
                 if not isinstance(query, str) or not query.strip():
                     continue
+                if self.on_query is not None:
+                    self.on_query(query)
                 added = []
                 for chunk in self.retriever.retrieve(query, top_n=self.per_query_top_n):
                     key = (chunk.get("document_id"), chunk.get("chunk_id"))

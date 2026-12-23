@@ -1,0 +1,71 @@
+import { useCallback, useEffect, useState } from "react";
+import { apiKey, listCorpora } from "./api";
+import Ask from "./components/Ask";
+import Dashboard from "./components/Dashboard";
+import Library from "./components/Library";
+import SourcePanel, { type Source } from "./components/SourcePanel";
+import type { Corpus } from "./types";
+
+export default function App() {
+  const [corpora, setCorpora] = useState<Corpus[]>([]);
+  const [selected, setSelected] = useState("");
+  const [view, setView] = useState<"ask" | "metrics">("ask");
+  const [source, setSource] = useState<Source | null>(null);
+  const [error, setError] = useState("");
+
+  const refresh = useCallback(async (preferred?: string) => {
+    try {
+      const next = await listCorpora();
+      setCorpora(next);
+      setError("");
+      setSelected((current) => {
+        const wanted = preferred ?? current;
+        return next.some((c) => c.corpus_id === wanted) ? wanted : (next.at(-1)?.corpus_id ?? "");
+      });
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }, []);
+
+  useEffect(() => void refresh(), [refresh]);
+  useEffect(() => setSource(null), [selected, view]);
+
+  const toggleTheme = () => {
+    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem("theme", next);
+  };
+
+  const corpus = corpora.find((c) => c.corpus_id === selected);
+
+  return (
+    <div className="shell">
+      <header className="topbar">
+        <h1>Evidence Desk</h1>
+        <nav aria-label="Views">
+          <button aria-current={view === "ask" ? "page" : undefined} onClick={() => setView("ask")}>Ask</button>
+          <button aria-current={view === "metrics" ? "page" : undefined} onClick={() => setView("metrics")}>Performance</button>
+        </nav>
+        <details className="key">
+          <summary>API key</summary>
+          <input
+            type="password"
+            autoComplete="off"
+            aria-label="API key"
+            placeholder="Only if the server requires one"
+            defaultValue={apiKey()}
+            onChange={(e) => sessionStorage.setItem("apiKey", e.target.value.trim())}
+            onBlur={() => void refresh()}
+          />
+        </details>
+        <button onClick={toggleTheme}>Switch theme</button>
+      </header>
+      {error && <p className="banner" role="alert">{error}</p>}
+      <div className={source ? "layout with-source" : "layout"}>
+        <Library corpora={corpora} selected={selected} onSelect={setSelected} onChanged={refresh} />
+        <main>{view === "metrics" ? <Dashboard /> : <Ask key={selected} corpus={corpus} onCite={setSource} />}</main>
+        {source && <SourcePanel source={source} onClose={() => setSource(null)} />}
+      </div>
+    </div>
+  );
+}

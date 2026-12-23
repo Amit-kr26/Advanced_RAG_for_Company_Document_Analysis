@@ -1,35 +1,39 @@
-FROM python:3.12-slim
+# syntax=docker/dockerfile:1
+FROM node:24-slim AS ui
+WORKDIR /ui
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
-
-ENV UV_COMPILE_BYTECODE=1 \
-    UV_LINK_MODE=copy \
-    PYTHONUNBUFFERED=1
-
+FROM python:3.13-slim AS deps
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/uv
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=0
 WORKDIR /app
+COPY pyproject.toml uv.lock ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-install-project --no-group dev --extra qdrant
 
+FROM python:3.13-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-install-project --no-group dev --extra qdrant
-
-COPY app.py README.md LICENSE ./
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 1000 appuser
+WORKDIR /app
+COPY --from=deps /app/.venv ./.venv
+COPY app.py LICENSE ./
 COPY src ./src
-COPY templates ./templates
-COPY static ./static
-RUN uv sync --frozen --no-group dev --extra qdrant
-
-RUN useradd --create-home --uid 1000 appuser \
-    && mkdir -p /app/data \
-    && chown -R appuser:appuser /app
+COPY --from=ui /ui/dist ./frontend/dist
+RUN mkdir -p data && chown appuser:appuser data
 USER appuser
 
-ENV HOST=0.0.0.0 \
+# Models are downloaded on first use and kept on the data volume.
+ENV PYTHONUNBUFFERED=1 \
+    PATH="/app/.venv/bin:$PATH" \
+    HOST=0.0.0.0 \
     PORT=8000 \
-    PATH="/app/.venv/bin:$PATH"
+    HF_HOME=/app/data/models/huggingface \
+    EASYOCR_MODULE_PATH=/app/data/models/easyocr
 
 EXPOSE 8000
-
 CMD ["python", "app.py"]

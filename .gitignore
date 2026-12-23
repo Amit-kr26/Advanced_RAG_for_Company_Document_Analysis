@@ -21,3 +21,5 @@ vector_dbs/
 .DS_Store
 .idea/
 .vscode/
+node_modules/
+frontend/dist/

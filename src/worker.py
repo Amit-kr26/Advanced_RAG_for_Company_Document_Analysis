@@ -37,4 +37,5 @@ class WorkerSettings:
     # ponytail: one build at a time (parsing is CPU-bound and publishing assumes one writer);
     # per-corpus locks in Redis are needed before running several workers.
     max_jobs = 1
+    health_check_interval = 30
     job_timeout = 3600

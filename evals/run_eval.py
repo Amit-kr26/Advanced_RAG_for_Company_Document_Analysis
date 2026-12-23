@@ -7,7 +7,6 @@ from pathlib import Path
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from evals.metrics import exact_match, summarize, to_markdown, to_retrieval_markdown
 
@@ -40,7 +39,11 @@ def run(args):
         for item in golden:
             payload = {"question": item["question"], "schema": item.get("schema", "auto")}
             started = time.monotonic()
-            response = client.post(f"/api/v1/corpora/{args.corpus_id}/questions", json=payload)
+            for attempt in range(args.retries + 1):
+                response = client.post(f"/api/v1/corpora/{args.corpus_id}/questions", json=payload)
+                if response.status_code not in (429, 502) or attempt == args.retries:
+                    break
+                time.sleep(15 * (attempt + 1))
             latency = time.monotonic() - started
             if response.status_code != 200:
                 records.append(
@@ -112,7 +115,8 @@ def main():
     parser.add_argument("--golden", required=True)
     parser.add_argument("--api-key", default=None)
     parser.add_argument("--out", default=None)
-    parser.add_argument("--timeout", type=float, default=180.0)
+    parser.add_argument("--timeout", type=float, default=900.0)
+    parser.add_argument("--retries", type=int, default=3, help="retries on rate limit or provider errors")
     run(parser.parse_args())
 
 

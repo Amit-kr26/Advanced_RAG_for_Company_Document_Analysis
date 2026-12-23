@@ -1,17 +1,67 @@
+x-app: &app
+  image: evidence-desk:latest
+  build: .
+  env_file:
+    - .env
+  environment: &env
+    HOST: 0.0.0.0
+    PORT: "8000"
+    REDIS_URL: redis://redis:6379
+    VECTOR_STORE: qdrant
+    QDRANT_URL: http://qdrant:6333
+  volumes:
+    - ./data:/app/data
+  depends_on:
+    redis:
+      condition: service_healthy
+    qdrant:
+      condition: service_healthy
+  restart: unless-stopped
+
 services:
-  app:
-    build: .
+  api:
+    <<: *app
     ports:
-      - "8000:8000"
-    env_file:
-      - .env
-    environment:
-      HOST: 0.0.0.0
-      PORT: "8000"
-    volumes:
-      - ./data:/app/data
+      - "127.0.0.1:8000:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3
+
+  worker:
+    <<: *app
+    command: ["arq", "src.worker.WorkerSettings"]
+    healthcheck:
+      test: ["CMD", "arq", "--check", "src.worker.WorkerSettings"]
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 60s
+
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:v1.21.0
+    volumes:
+      - qdrant-data:/qdrant/storage
+    healthcheck:
+      test: ["CMD", "bash", "-c", ":> /dev/tcp/127.0.0.1/6333"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  redis-data:
+  qdrant-data:

@@ -126,7 +126,7 @@ def security_headers(response, request_id):
     response.headers["X-Request-Id"] = request_id
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     return response
@@ -157,7 +157,7 @@ def install(app, settings):
         request.state.request_id = uuid.uuid4().hex
         upload_paths = request.url.path.startswith("/api/v1/corpora")
         ask_paths = request.url.path == "/api/v1/ask" or (
-            request.url.path.startswith("/api/v1/corpora/") and request.url.path.endswith(("/questions", "/batch-questions"))
+            request.url.path.startswith("/api/v1/corpora/") and request.url.path.endswith(("/questions", "/questions/stream", "/batch-questions"))
         )
         if request.method == "POST" and (upload_paths or ask_paths):
             if "chunked" in request.headers.get("transfer-encoding", "").lower():

@@ -1,11 +1,6 @@
-import shutil
-from pathlib import Path
-
 import pytest
 
 from src.config import Settings
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
@@ -15,9 +10,6 @@ def settings(tmp_path, monkeypatch):
     monkeypatch.setenv("LLM_CHAT_MODEL", "test-chat")
     monkeypatch.setenv("HOST", "127.0.0.1")
     monkeypatch.delenv("API_KEY", raising=False)
-    shutil.copytree(REPO_ROOT / "static", tmp_path / "static")
-    (tmp_path / "templates").mkdir()
-    shutil.copy2(REPO_ROOT / "templates" / "index.html", tmp_path / "templates" / "index.html")
     return Settings.from_env(tmp_path)
 
 
