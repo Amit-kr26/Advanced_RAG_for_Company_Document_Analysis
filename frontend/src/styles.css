@@ -47,6 +47,8 @@ button.danger { color: var(--bad); }
 nav { display: flex; gap: 0.25rem; margin-right: auto; }
 nav button { border-color: transparent; }
 nav button[aria-current] { border-color: var(--line); background: var(--bg); }
+.topbar a { color: var(--muted); }
+.topbar a:hover { color: var(--blue); }
 .key { position: relative; }
 .key summary { cursor: pointer; color: var(--muted); }
 .key input { position: absolute; right: 0; top: 2rem; width: 17rem; z-index: 2; }
@@ -58,7 +60,7 @@ main { padding: 1.5rem; max-width: 52rem; width: 100%; justify-self: center; }
 
 .library { display: flex; flex-direction: column; gap: 0.6rem; padding: 1.25rem; }
 .library > label:first-child { font-weight: 600; }
-.docs, .pending, .examples, .citations { list-style: none; margin: 0; padding: 0; }
+.docs, .pending, .citations { list-style: none; margin: 0; padding: 0; }
 .docs li { padding: 0.45rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .docs strong { display: block; font-weight: 500; }
 .docs span, .pending, .note, .how { color: var(--muted); font-size: 0.87rem; }
@@ -75,8 +77,16 @@ main { padding: 1.5rem; max-width: 52rem; width: 100%; justify-self: center; }
 .controls { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
 .controls label { color: var(--muted); }
 .controls .primary { margin-left: auto; min-width: 6rem; }
-.examples { display: flex; flex-direction: column; align-items: flex-start; gap: 0.4rem; margin-top: 1rem; }
-.examples button { text-align: left; background: none; }
+.intro { margin-bottom: 1.25rem; }
+.intro h2 { font: 600 1.9rem/1.2 var(--serif); margin-bottom: 0.35rem; }
+.intro p { color: var(--muted); }
+.examples { display: flex; flex-direction: column; gap: 1.5rem; margin-top: 2rem; }
+.examples h2 { font-size: 0.87rem; font-weight: 600; padding-bottom: 0.4rem; border-bottom: 2px solid var(--ink); }
+.examples h2 span { font-weight: 400; color: var(--muted); margin-left: 0.5rem; }
+.examples ul { list-style: none; margin: 0; padding: 0; }
+.examples li { border-bottom: 1px solid var(--line); }
+.examples button { width: 100%; text-align: left; border: 0; border-radius: 0; background: none; padding: 0.6rem 0; font: 1.02rem var(--serif); }
+.examples button:hover:not(:disabled) { color: var(--blue); }
 .turn { padding: 1.5rem 0; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 0.75rem; }
 .turn > h2 { font-weight: 500; color: var(--muted); }
 .value { font: 600 2.1rem/1.2 var(--serif); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -108,6 +118,7 @@ th, td { text-align: left; padding: 0.4rem 0.6rem; border-bottom: 1px solid var(
 .source img { width: 100%; height: auto; border: 1px solid var(--line); background: #fff; }
 .source blockquote { display: block; }
 
+.magnitude { color: var(--muted); margin-top: -0.6rem; }
 .empty { padding: 3rem 0; }
 .empty h2 { font: 600 1.6rem var(--serif); margin-bottom: 0.5rem; }
 .dashboard { display: flex; flex-direction: column; gap: 1rem; }
@@ -123,6 +134,7 @@ th, td { text-align: left; padding: 0.4rem 0.6rem; border-bottom: 1px solid var(
 }
 @media (max-width: 720px) {
   .layout, .layout.with-source { grid-template-columns: minmax(0, 1fr); }
-  .library { border-bottom: 1px solid var(--line); }
+  .library { border-top: 1px solid var(--line); }
+  main { order: -1; }
   main { padding: 1rem; }
 }

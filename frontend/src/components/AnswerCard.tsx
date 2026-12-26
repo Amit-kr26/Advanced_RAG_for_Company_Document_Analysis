@@ -1,4 +1,4 @@
-import { formatValue, stageLabel } from "../format";
+import { formatValue, magnitude, stageLabel } from "../format";
 import type { Turn } from "../types";
 import BarChart from "./BarChart";
 import type { Source } from "./SourcePanel";
@@ -21,6 +21,7 @@ export default function AnswerCard({ turn, corpusId, onCite }: { turn: Turn; cor
   return (
     <>
       <p className="value">{formatValue(answer.final_answer)}</p>
+      {magnitude(answer.final_answer) && <p className="magnitude">{magnitude(answer.final_answer)}</p>}
       <p className={`verdict ${tone}`}>{verdict}</p>
       {answer.reasoning_summary && <p className="reasoning">{answer.reasoning_summary}</p>}
       {bars.length > 1 && <BarChart bars={bars} label="Compared values" />}

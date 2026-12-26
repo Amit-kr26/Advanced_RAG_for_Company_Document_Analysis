@@ -1,14 +1,15 @@
 # Evidence Desk
 
-Ask questions about annual reports and get answers you can check. Every answer is extracted with a verbatim quote, verified in code against the cited chunk, and linked to the highlighted source page.
+Ask questions about annual reports and get answers you can check. Each answer is checked in code against the passage it came from and linked to that passage, highlighted on the original page.
 
 PDF, CSV, DOCX and HTML in. FastAPI and React. Works with any chat model behind an OpenAI-compatible API; embeddings and reranking run locally.
 
 ![An answer with its highlighted source page](docs/screenshots/answer-with-source.png)
 
 <details>
-<summary>More screenshots: comparison, performance dashboard, mobile dark theme</summary>
+<summary>More screenshots: first screen, comparison, performance dashboard, mobile dark theme</summary>
 
+![First screen with example questions](docs/screenshots/start.png)
 ![Company comparison with chart, table and citations](docs/screenshots/comparison.png)
 ![Performance dashboard](docs/screenshots/performance.png)
 <img src="docs/screenshots/mobile-dark.png" alt="Mobile layout in the dark theme" width="300">
@@ -32,9 +33,9 @@ PDF, CSV, DOCX and HTML in. FastAPI and React. Works with any chat model behind 
 
 ## Evaluation
 
-Measured on the Apple and Tesla FY2023 annual reports (210 pages) with 37 hand-written questions, 6 of them unanswerable.
+Measured on 37 questions about the Apple and Tesla FY2023 annual reports, asked against the four-filing demo collection; 6 of them are unanswerable.
 
-**Answers** ([details](evals/results.md)): 26 of 31 answerable questions correct (84%), no wrong value given, and all 6 unanswerable questions refused. The set was also used to find and fix bugs, so treat it as a development set rather than a held-out benchmark.
+**Answers** ([per question](evals/results.md)): 26 of 31 answerable questions correct (84%), no wrong value given, and all 6 unanswerable questions refused. The five misses are refusals: the model paraphrased or mis-cited its quote, or found nothing. Questions and expected answers were AI-drafted from the parsed filings and have not been independently checked, and the set was used to find and fix bugs, so read it as a development set, not a held-out benchmark.
 
 **Retrieval** over the 29 questions that have a gold page ([`evals/ablate.py`](evals/ablate.py)):
 
@@ -46,7 +47,7 @@ Measured on the Apple and Tesla FY2023 annual reports (210 pages) with 37 hand-w
 | Hybrid + cross-encoder | 0.79 | 0.54 | 4.38 |
 | Hybrid + query decomposition | 0.86 | 0.60 | 78.82 |
 
-Hybrid retrieval clearly beat either half. Neither the small local cross-encoder nor query decomposition helped on this set (one question is about 3.4 points), so both are off by default. Decomposition needs a model call per query, and 2 of those 29 calls failed and fell back to the plain question. Contextual retrieval is implemented but not measured here.
+Hybrid retrieval clearly beat either half. Neither the small local cross-encoder nor query decomposition helped on this set (one question is about 3.4 points), so both are off by default. Decomposition needs a model call per query, and 2 of those 29 calls failed and fell back to the plain question. Contextual retrieval, corrective retry and the multi-hop agent are implemented but not measured here.
 
 To reproduce: `uv run python -m evals.fetch_docs`, then `uv run python -m evals.build_corpus` (parses the PDFs and prints a corpus id), then `uv run python -m evals.ablate --corpus-id <id>` and, with the app running, `uv run python -m evals.run_eval --corpus-id <id> --golden evals/golden.jsonl`.
 
@@ -74,7 +75,15 @@ cp .env.example .env    # set LLM_BASE_URL, LLM_API_KEY, LLM_CHAT_MODEL
 docker compose up --build
 ```
 
-Starts `api`, `worker`, `redis` and `qdrant`; open http://127.0.0.1:8000. Models are downloaded on first use into `./data/models`, so the first build takes noticeably longer. The API is published on loopback only; set `API_KEY` before exposing it.
+Starts `api`, `worker`, `redis` and `qdrant`; open http://127.0.0.1:8000. Models are downloaded on first use and kept on the `app-data` volume, so the first build takes noticeably longer. The API is published on loopback only; set `API_KEY` or `READ_ONLY` before exposing it.
+
+### Demo data
+
+```bash
+docker compose run --rm seed
+```
+
+Downloads four public annual reports (Apple, Microsoft, NVIDIA, Tesla; 482 pages) and builds one collection with one-click example questions. Parsing runs on CPU and takes about an hour. For a public demo set `READ_ONLY=true`, which turns off uploading and deleting. Without Docker: `uv run python -m evals.build_corpus`.
 
 ## Run locally
 
@@ -122,6 +131,19 @@ The OpenAPI schema is served at `/openapi.json`.
 | `POST /api/v1/corpora/{id}/batch-questions` | Up to 50 questions |
 | `GET /api/v1/corpora/{id}/documents/{doc}/pages/{n}?quote=` | Highlighted page image |
 | `GET /api/v1/metrics` | Latency by stage, tokens, outcomes |
+
+## Code map
+
+| Path | What is there |
+|---|---|
+| `src/pipeline.py` | Parse, merge, chunk, embed, extract facts |
+| `src/questions_processing.py` | Retrieve, extract and verify one answer |
+| `src/facts_lookup.py`, `src/comparison.py` | The table shortcut and cross-company comparison |
+| `src/verification.py` | Unit arithmetic and evidence checks |
+| `src/retrieval/` | Vector and BM25 search, fusion, reranking |
+| `src/api/` | FastAPI routes, build jobs, rate limits |
+| `frontend/src/` | React interface |
+| `evals/` | Demo seeding, golden set, ablations |
 
 ## Development
 

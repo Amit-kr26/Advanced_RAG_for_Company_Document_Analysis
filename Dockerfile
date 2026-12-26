@@ -23,6 +23,7 @@ WORKDIR /app
 COPY --from=deps /app/.venv ./.venv
 COPY app.py LICENSE ./
 COPY src ./src
+COPY evals/__init__.py evals/fetch_docs.py evals/build_corpus.py ./evals/
 COPY --from=ui /ui/dist ./frontend/dist
 RUN mkdir -p data && chown appuser:appuser data
 USER appuser

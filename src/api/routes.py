@@ -145,6 +145,10 @@ def build_router(deps: RouterDeps):
 
     router = APIRouter()
 
+    def require_writable():
+        if settings.read_only:
+            raise AppError(403, "read_only", "This is a read-only demo: uploading and deleting are turned off")
+
     class QuestionRequest(BaseModel):
         model_config = {"populate_by_name": True}
 
@@ -192,13 +196,13 @@ def build_router(deps: RouterDeps):
         return FileResponse(index)
 
     @router.post("/api/v1/corpora", status_code=202)
-    async def api_create_corpus(request: Request, files: list[UploadFile] = File(...), _auth=Depends(require_api_key)):
+    async def api_create_corpus(request: Request, files: list[UploadFile] = File(...), _auth=Depends(require_api_key), _write=Depends(require_writable)):
         check_limits(request, limiters.upload, settings)
         corpus_id, job_id, version = await jobs.create_corpus(files)
         return {"corpus_id": corpus_id, "job_id": job_id, "version": version, "status": "queued"}
 
     @router.post("/api/v1/corpora/{corpus_id}/versions", status_code=202)
-    async def api_add_version(corpus_id: str, request: Request, files: list[UploadFile] = File(...), _auth=Depends(require_api_key)):
+    async def api_add_version(corpus_id: str, request: Request, files: list[UploadFile] = File(...), _auth=Depends(require_api_key), _write=Depends(require_writable)):
         check_limits(request, limiters.upload, settings)
         corpus_id, job_id, version = await jobs.add_corpus_version(corpus_id, files)
         return {"corpus_id": corpus_id, "job_id": job_id, "version": version, "status": "queued"}
@@ -206,7 +210,7 @@ def build_router(deps: RouterDeps):
     @router.get("/api/v1/corpora")
     async def api_list_corpora(request: Request, _auth=Depends(require_api_key)):
         check_limits(request, limiters.ask, settings)
-        return {"corpora": await list_corpora_async()}
+        return {"corpora": await list_corpora_async(), "read_only": settings.read_only}
 
     @router.get("/api/v1/corpora/{corpus_id}")
     async def api_get_corpus(corpus_id: str, request: Request, _auth=Depends(require_api_key)):
@@ -222,7 +226,9 @@ def build_router(deps: RouterDeps):
         return {key: value for key, value in manifest.items() if key not in ("settings", "job_id")}
 
     @router.delete("/api/v1/corpora/{corpus_id}")
-    async def api_delete_corpus(corpus_id: str, request: Request, _auth=Depends(require_api_key)):
+    async def api_delete_corpus(
+        corpus_id: str, request: Request, _auth=Depends(require_api_key), _write=Depends(require_writable)
+    ):
         check_limits(request, limiters.upload, settings)
         try:
             validate_corpus_id(corpus_id)

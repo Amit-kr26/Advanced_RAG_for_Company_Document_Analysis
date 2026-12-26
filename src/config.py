@@ -103,6 +103,7 @@ class Settings:
     max_total_mb: int
     max_question_chars: int
     api_key: str
+    read_only: bool
     rate_limit_per_minute: int
     host: str
     port: int
@@ -212,6 +213,7 @@ class Settings:
             max_total_mb=_env_int("MAX_TOTAL_MB", 100, minimum=1),
             max_question_chars=_env_int("MAX_QUESTION_CHARS", 4000, minimum=1),
             api_key=_env_str("API_KEY", ""),
+            read_only=_env_str("READ_ONLY", "").lower() in ("1", "true", "yes"),
             rate_limit_per_minute=_env_int("RATE_LIMIT_PER_MINUTE", 60, minimum=1),
             host=host,
             port=_env_int("PORT", 8000, minimum=1, maximum=65535),

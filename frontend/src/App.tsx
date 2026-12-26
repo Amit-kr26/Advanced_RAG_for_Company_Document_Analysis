@@ -12,11 +12,13 @@ export default function App() {
   const [view, setView] = useState<"ask" | "metrics">("ask");
   const [source, setSource] = useState<Source | null>(null);
   const [error, setError] = useState("");
+  const [readOnly, setReadOnly] = useState(false);
 
   const refresh = useCallback(async (preferred?: string) => {
     try {
-      const next = await listCorpora();
+      const { corpora: next, read_only } = await listCorpora();
       setCorpora(next);
+      setReadOnly(read_only);
       setError("");
       setSelected((current) => {
         const wanted = preferred ?? current;
@@ -46,23 +48,26 @@ export default function App() {
           <button aria-current={view === "ask" ? "page" : undefined} onClick={() => setView("ask")}>Ask</button>
           <button aria-current={view === "metrics" ? "page" : undefined} onClick={() => setView("metrics")}>Performance</button>
         </nav>
-        <details className="key">
-          <summary>API key</summary>
-          <input
-            type="password"
-            autoComplete="off"
-            aria-label="API key"
-            placeholder="Only if the server requires one"
-            defaultValue={apiKey()}
-            onChange={(e) => sessionStorage.setItem("apiKey", e.target.value.trim())}
-            onBlur={() => void refresh()}
-          />
-        </details>
+        <a href="https://github.com/Amit-kr26/Advanced_RAG_for_Company_Document_Analysis">Source code</a>
+        {!readOnly && (
+          <details className="key">
+            <summary>API key</summary>
+            <input
+              type="password"
+              autoComplete="off"
+              aria-label="API key"
+              placeholder="Only if the server requires one"
+              defaultValue={apiKey()}
+              onChange={(e) => sessionStorage.setItem("apiKey", e.target.value.trim())}
+              onBlur={() => void refresh()}
+            />
+          </details>
+        )}
         <button onClick={toggleTheme}>Switch theme</button>
       </header>
       {error && <p className="banner" role="alert">{error}</p>}
       <div className={source ? "layout with-source" : "layout"}>
-        <Library corpora={corpora} selected={selected} onSelect={setSelected} onChanged={refresh} />
+        <Library corpora={corpora} selected={selected} readOnly={readOnly} onSelect={setSelected} onChanged={refresh} />
         <main>{view === "metrics" ? <Dashboard /> : <Ask key={selected} corpus={corpus} onCite={setSource} />}</main>
         {source && <SourcePanel source={source} onClose={() => setSource(null)} />}
       </div>

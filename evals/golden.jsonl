@@ -35,4 +35,4 @@
 {"question": "What were Tesla's iPhone net sales in 2023?", "schema": "number", "gold_answer": "N/A", "unanswerable": true}
 {"question": "What dividend per share did Tesla declare in 2023?", "schema": "number", "gold_answer": "N/A", "unanswerable": true}
 {"question": "How much revenue did Tesla earn from cloud computing subscriptions to banks in 2023?", "schema": "number", "gold_answer": "N/A", "unanswerable": true}
-{"question": "Who is the Chief Executive Officer of Microsoft?", "schema": "name", "gold_answer": "N/A", "unanswerable": true}
+{"question": "Who is the Chief Executive Officer of Alphabet?", "schema": "name", "gold_answer": "N/A", "unanswerable": true}

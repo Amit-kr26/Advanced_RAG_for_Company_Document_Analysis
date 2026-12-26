@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseSse } from "./api";
-import { formatValue, stageLabel } from "./format";
+import { formatValue, magnitude, stageLabel } from "./format";
 
 describe("parseSse", () => {
   it("returns complete events and keeps the unfinished tail", () => {
@@ -16,5 +16,12 @@ describe("formatting", () => {
     expect(formatValue("N/A")).toBe("No verified answer");
     expect(formatValue(false)).toBe("No");
     expect(stageLabel({ stage: "hop", detail: "net sales" })).toBe("Following a lead: net sales");
+  });
+});
+
+describe("magnitude", () => {
+  it("reads long figures out and ignores small ones", () => {
+    expect(magnitude(96995000000)).toBe("97 billion");
+    expect(magnitude(161000)).toBe("");
   });
 });

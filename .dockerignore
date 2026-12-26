@@ -4,7 +4,6 @@
 .venv
 data
 tests
-evals
 **/__pycache__
 **/*.pyc
 **/node_modules

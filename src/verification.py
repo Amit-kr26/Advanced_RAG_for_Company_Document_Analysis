@@ -124,10 +124,14 @@ SHARE_COUNT_LABEL = re.compile(r"\bshares?\b", re.IGNORECASE)
 def apply_scale(extraction, chunks):
     """Do the unit arithmetic in code: models copy figures well and multiply them badly."""
     raw = str(getattr(extraction, "value_raw", None) or "")
-    value = parse_decimal(raw)
     figure = re.search(r"\d[\d,]*(?:\.\d+)?", raw)
-    if getattr(extraction, "status", None) != "answered" or value is None or figure is None:
+    if getattr(extraction, "status", None) != "answered" or figure is None:
         return
+    value = parse_decimal(raw)
+    if value is None:  # "approximately 161,000" or "14.72 GWh": keep the figure only
+        raw = figure.group()
+        value = parse_decimal(raw)
+        extraction.value_raw = raw
     metric = str(getattr(extraction, "metric", None) or "")
     # A unit word right after the figure wins. Otherwise only a table cell may take a unit,
     # from the model or the page caption: a count in prose stays as written.
@@ -141,6 +145,10 @@ def apply_scale(extraction, chunks):
             scale = extraction.scale or (None if SHARE_COUNT_LABEL.search(metric) else cited.get("units"))
     if UNSCALED_LABEL.search(metric) or "%" in raw:
         scale = None
+    if value < 0 and re.search(r"\b(expenses?|costs?)\b", metric, re.IGNORECASE):
+        # Reconciliations print costs in parentheses; the amount spent is still positive.
+        value, raw = -value, raw.strip("()- ")
+        extraction.value_raw = raw
     if not extraction.currency:
         symbol = re.search(r"[$€£₹¥]", f"{raw} {extraction.quote}")
         extraction.currency = symbol.group() if symbol else None

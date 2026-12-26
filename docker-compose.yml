@@ -10,7 +10,7 @@ x-app: &app
     VECTOR_STORE: qdrant
     QDRANT_URL: http://qdrant:6333
   volumes:
-    - ./data:/app/data
+    - app-data:/app/data
   depends_on:
     redis:
       condition: service_healthy
@@ -39,6 +39,14 @@ services:
       retries: 3
       start_period: 60s
 
+  # One-off: download four public annual reports and build the demo collection.
+  # docker compose run --rm seed
+  seed:
+    <<: *app
+    profiles: ["seed"]
+    entrypoint: ["python", "-m", "evals.build_corpus"]
+    restart: "no"
+
   redis:
     image: redis:8-alpine
     command: ["redis-server", "--appendonly", "yes"]
@@ -63,5 +71,6 @@ services:
     restart: unless-stopped
 
 volumes:
+  app-data:
   redis-data:
   qdrant-data:

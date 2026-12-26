@@ -8,11 +8,12 @@ const ACCEPT = [".pdf", ".csv", ".docx", ".html", ".htm"];
 interface Props {
   corpora: Corpus[];
   selected: string;
+  readOnly: boolean;
   onSelect: (id: string) => void;
   onChanged: (preferred?: string) => Promise<void>;
 }
 
-export default function Library({ corpora, selected, onSelect, onChanged }: Props) {
+export default function Library({ corpora, selected, readOnly, onSelect, onChanged }: Props) {
   const [files, setFiles] = useState<File[]>([]);
   const [stage, setStage] = useState("");
   const [error, setError] = useState("");
@@ -71,7 +72,10 @@ export default function Library({ corpora, selected, onSelect, onChanged }: Prop
         {!corpora.length && <option value="">None yet</option>}
         {corpora.map((c) => (
           <option key={c.corpus_id} value={c.corpus_id}>
-            {c.documents.map((d) => d.company ?? d.filename).join(", ")} (v{c.version})
+            {c.documents.length > 2
+              ? `${c.documents.length} filings`
+              : c.documents.map((d) => d.company ?? d.filename).join(", ")}
+            {c.version > 1 ? ` (v${c.version})` : ""}
           </option>
         ))}
       </select>
@@ -79,9 +83,9 @@ export default function Library({ corpora, selected, onSelect, onChanged }: Prop
         <ul className="docs">
           {corpus.documents.map((d) => (
             <li key={d.document_id}>
-              <strong>{d.filename}</strong>
-              <span>
-                {d.year ? `FY${d.year}, ` : ""}
+              <strong>{d.company ?? d.filename}</strong>
+              <span title={d.filename}>
+                {d.year ? `FY${d.year} annual report, ` : ""}
                 {d.pages ?? 1} {d.pages === 1 ? "page" : "pages"}
               </span>
             </li>
@@ -89,34 +93,42 @@ export default function Library({ corpora, selected, onSelect, onChanged }: Prop
         </ul>
       )}
 
-      <label
-        className={dragging ? "drop dragging" : "drop"}
-        onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
-        onDragLeave={() => setDragging(false)}
-        onDrop={drop}
-      >
-        <span>Drop filings here, or choose files</span>
-        <input type="file" multiple accept={ACCEPT.join(",")} onChange={(e) => pick(e.target.files)} />
-      </label>
-      {files.length > 0 && (
-        <ul className="pending">{files.map((f) => <li key={f.name}>{f.name}</li>)}</ul>
+      {readOnly ? (
+        <p className="note">
+          This is a read-only demo. The filings are public annual reports; run the project yourself to add your own.
+        </p>
+      ) : (
+        <>
+          <label
+            className={dragging ? "drop dragging" : "drop"}
+            onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={drop}
+          >
+            <span>Drop filings here, or choose files</span>
+            <input type="file" multiple accept={ACCEPT.join(",")} onChange={(e) => pick(e.target.files)} />
+          </label>
+          {files.length > 0 && (
+            <ul className="pending">{files.map((f) => <li key={f.name}>{f.name}</li>)}</ul>
+          )}
+          <button className="primary" disabled={busy || !files.length} onClick={() => void submit()}>Create collection</button>
+          {corpus && (
+            <button disabled={busy || !files.length} onClick={() => void submit(corpus.corpus_id)}>Add to this collection</button>
+          )}
+          {busy && (
+            <ol className="progress" aria-live="polite">
+              {STAGES.slice(1).map((name, index) => {
+                const current = STAGES.indexOf(stage) - 1;
+                return (
+                  <li key={name} className={index < current ? "done" : index === current ? "active" : ""}>{name}</li>
+                );
+              })}
+            </ol>
+          )}
+          {error && <p className="error" role="alert">{error}</p>}
+          {corpus && <button className="danger" disabled={busy} onClick={() => void remove()}>Delete collection</button>}
+        </>
       )}
-      <button className="primary" disabled={busy || !files.length} onClick={() => void submit()}>Create collection</button>
-      {corpus && (
-        <button disabled={busy || !files.length} onClick={() => void submit(corpus.corpus_id)}>Add to this collection</button>
-      )}
-      {busy && (
-        <ol className="progress" aria-live="polite">
-          {STAGES.slice(1).map((name, index) => {
-            const current = STAGES.indexOf(stage) - 1;
-            return (
-              <li key={name} className={index < current ? "done" : index === current ? "active" : ""}>{name}</li>
-            );
-          })}
-        </ol>
-      )}
-      {error && <p className="error" role="alert">{error}</p>}
-      {corpus && <button className="danger" disabled={busy} onClick={() => void remove()}>Delete collection</button>}
     </aside>
   );
 }

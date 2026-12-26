@@ -109,6 +109,7 @@ class CorpusStore:
                     "created_at": manifest.get("created_at"),
                     "documents": documents,
                     "document_count": len(documents),
+                    "examples": manifest.get("examples") or [],
                 }
             )
         corpora.sort(key=lambda item: item.get("created_at") or "")

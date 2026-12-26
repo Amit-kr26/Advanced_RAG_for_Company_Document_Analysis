@@ -1,4 +1,4 @@
-from src.questions_processing import _metric_key
+from src.question_rules import _metric_key
 from src.schemas import NumberExtraction
 from src.verification import apply_scale, normalize_currency
 
@@ -38,3 +38,13 @@ def test_company_specific_names_for_one_metric_compare_as_equal():
 
 def test_spelled_out_dollars_match_the_symbol():
     assert normalize_currency("Dollars") == normalize_currency("$") == "USD"
+
+
+def test_wordy_figures_and_parenthesised_costs_are_read_correctly():
+    wordy = extract(value_raw="approximately 161,000", metric="employees")
+    apply_scale(wordy, [])
+    assert wordy.final_answer == 161000 and wordy.value_raw == "161,000"
+
+    cost = extract(value_raw="(29,915)", metric="research and development expense", quote="(29,915)")
+    apply_scale(cost, [{"chunk_id": "c", "units": "millions", "text": "| Research and development expense | (29,915) |"}])
+    assert cost.final_answer == 29_915_000_000

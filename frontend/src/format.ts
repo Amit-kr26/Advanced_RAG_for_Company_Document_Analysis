@@ -8,6 +8,12 @@ export function formatValue(value: Answer["final_answer"] | string | null | unde
   return value;
 }
 
+/** "96.9 billion" under a long figure, so it can be read at a glance. */
+export function magnitude(value: unknown): string {
+  if (typeof value !== "number" || Math.abs(value) < 1e6) return "";
+  return new Intl.NumberFormat("en-US", { notation: "compact", compactDisplay: "long", maximumFractionDigits: 1 }).format(value);
+}
+
 export function compact(value: number): string {
   return new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(value);
 }

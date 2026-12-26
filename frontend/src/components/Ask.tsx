@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { ask } from "../api";
 import { stageLabel } from "../format";
-import type { Corpus, Turn } from "../types";
+import type { Corpus, Example, Turn } from "../types";
 import AnswerCard from "./AnswerCard";
 import type { Source } from "./SourcePanel";
 
@@ -15,13 +15,18 @@ const TYPES = [
   ["agent", "Multi-step research"],
 ];
 
-function examples(corpus: Corpus): string[] {
-  const names = [...new Set(corpus.documents.map((d) => d.company).filter(Boolean))] as string[];
-  const year = corpus.documents[0]?.year ?? 2023;
-  const list = [`What was total net sales in ${year}?`, "Who is the Chief Executive Officer?"];
-  if (names.length > 1) list.push(`Which company had higher revenue in ${year}, "${names[0]}" or "${names[1]}"?`);
-  return list;
+// Collections built in the browser have no curated examples, so offer generic ones.
+function examplesFor(corpus: Corpus): Example[] {
+  if (corpus.examples?.length) return corpus.examples;
+  const first = corpus.documents[0];
+  const about = first?.company ? ` of ${first.company}` : "";
+  return [`What was the total revenue${about}?`, `Who is the auditor${about}?`].map((question) => ({ question, instant: false }));
 }
+
+const GROUPS = [
+  [true, "Read straight from a table", "answers at once"],
+  [false, "Needs the language model", "can take a minute or more"],
+] as const;
 
 export default function Ask({ corpus, onCite }: { corpus?: Corpus; onCite: (source: Source) => void }) {
   const storageKey = `turns:${corpus?.corpus_id}`;
@@ -39,9 +44,7 @@ export default function Ask({ corpus, onCite }: { corpus?: Corpus; onCite: (sour
     );
   }
 
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    const text = question.trim();
+  const run = async (text: string, kind: string) => {
     if (!text || busy) return;
     const turn: Turn = { id: Date.now(), question: text, stages: [] };
     const update = (patch: (t: Turn) => Turn) =>
@@ -55,7 +58,7 @@ export default function Ask({ corpus, onCite }: { corpus?: Corpus; onCite: (sour
     setBusy(true);
     const started = performance.now();
     try {
-      const answer = await ask(corpus.corpus_id, text, schema, (stage) => update((t) => ({ ...t, stages: [...t.stages, stage] })));
+      const answer = await ask(corpus.corpus_id, text, kind, (stage) => update((t) => ({ ...t, stages: [...t.stages, stage] })));
       update((t) => ({ ...t, answer, seconds: (performance.now() - started) / 1000 }));
     } catch (err) {
       update((t) => ({ ...t, error: (err as Error).message }));
@@ -64,8 +67,19 @@ export default function Ask({ corpus, onCite }: { corpus?: Corpus; onCite: (sour
     }
   };
 
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    void run(question.trim(), schema);
+  };
+
   return (
     <div className="ask">
+      {!turns.length && (
+        <div className="intro">
+          <h2>Ask the filings. Check the page.</h2>
+          <p>Each answer links to the passage it came from, highlighted on the original page.</p>
+        </div>
+      )}
       <form onSubmit={submit}>
         <label htmlFor="question" className="visually-hidden">Question</label>
         <textarea
@@ -91,12 +105,6 @@ export default function Ask({ corpus, onCite }: { corpus?: Corpus; onCite: (sour
         </div>
       </form>
 
-      {!turns.length && (
-        <ul className="examples">
-          {examples(corpus).map((text) => <li key={text}><button onClick={() => setQuestion(text)}>{text}</button></li>)}
-        </ul>
-      )}
-
       {turns.map((turn) => (
         <article key={turn.id} className="turn" aria-live="polite">
           <h2>{turn.question}</h2>
@@ -111,6 +119,24 @@ export default function Ask({ corpus, onCite }: { corpus?: Corpus; onCite: (sour
           {turn.answer && <AnswerCard turn={turn} corpusId={corpus.corpus_id} onCite={onCite} />}
         </article>
       ))}
+
+      <section className="examples" aria-label="Example questions">
+        {GROUPS.map(([instant, title, hint]) => {
+          const list = examplesFor(corpus).filter((e) => e.instant === instant && !turns.some((t) => t.question === e.question));
+          return list.length > 0 && (
+            <div key={title}>
+              <h2>{title} <span>{hint}</span></h2>
+              <ul>
+                {list.map((e) => (
+                  <li key={e.question}>
+                    <button disabled={busy} onClick={() => void run(e.question, "auto")}>{e.question}</button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          );
+        })}
+      </section>
     </div>
   );
 }
