@@ -33,6 +33,7 @@ def main():
     parser.add_argument("--corpus-id", required=True)
     parser.add_argument("--golden", default=str(ROOT / "evals" / "golden.jsonl"))
     parser.add_argument("--expansion", action="store_true", help="also measure query decomposition (calls the chat model)")
+    parser.add_argument("--only", help="run a single variant by name")
     parser.add_argument("--out")
     args = parser.parse_args()
     logging.basicConfig(level=logging.WARNING)
@@ -60,15 +61,21 @@ def main():
         return reranker.rerank(q, retriever.retrieve(q, top_n=CANDIDATES), K)
 
     def expanded(q):
-        queries, _usage = decompose(llm, q)
-        return reranker.rerank(q, multi_query_retrieve(retriever, [q, *queries], CANDIDATES), K)
+        try:
+            queries, _usage = decompose(llm, q)
+        except Exception:
+            logging.warning("Decomposition failed, searching the question only: %r", q)
+            return hybrid(q)
+        return multi_query_retrieve(retriever, [q, *queries], K)
 
     variants = {"Dense only": dense, "BM25 only": bm25, "Hybrid (RRF)": hybrid, "Hybrid + cross-encoder": reranked}
+    if args.only:
+        variants = {name: search for name, search in variants.items() if name == args.only}
     if args.expansion:
-        variants["Hybrid + decomposition + cross-encoder"] = expanded
+        variants["Hybrid + query decomposition"] = expanded
 
     items = [item for item in load_golden(args.golden) if item.get("gold_pages") and not item.get("unanswerable")]
-    rows = [f"| Retrieval ({len(items)} questions) | Recall@{K} | MRR@{K} | Seconds per query |", "|---|---|---|---|"]
+    rows = [f"| Retrieval ({len(items)} questions) | Hit@{K} | MRR@{K} | Seconds per query |", "|---|---|---|---|"]
     for name, search in variants.items():
         recalls, mrrs, started, failures = [], [], time.perf_counter(), 0
         for item in items:

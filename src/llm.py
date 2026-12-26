@@ -16,6 +16,7 @@ from tenacity import (
     retry,
     retry_if_exception_type,
     stop_after_attempt,
+    stop_after_delay,
     wait_exponential_jitter,
 )
 
@@ -133,7 +134,7 @@ class LLMClient:
 
     @retry(
         wait=wait_exponential_jitter(initial=1.0, max=20.0),
-        stop=stop_after_attempt(5),
+        stop=stop_after_attempt(4) | stop_after_delay(240),
         retry=retry_if_exception_type(RETRYABLE),
         reraise=True,
     )

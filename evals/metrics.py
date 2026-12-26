@@ -37,6 +37,11 @@ def exact_match(predicted, gold, tolerance=0.0):
     return abs(pred_num - gold_num) / abs(gold_num) <= Decimal(str(tolerance))
 
 
+def is_correct(record):
+    golds = [record.get("gold"), *record.get("aliases", [])]
+    return any(exact_match(record.get("predicted"), gold, record.get("tolerance", 0.0)) for gold in golds)
+
+
 def citation_hit(citations, gold_pages):
     if not gold_pages:
         return None
@@ -117,7 +122,7 @@ def summarize(records):
             if status == "not_found":
                 stats["abstention_correct"] += 1
         else:
-            if exact_match(record.get("predicted"), record.get("gold"), record.get("tolerance", 0.0)):
+            if is_correct(record):
                 stats["correct"] += 1
         hit = citation_hit(record.get("citations"), record.get("gold_pages"))
         if hit is not None:

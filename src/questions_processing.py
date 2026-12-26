@@ -16,6 +16,7 @@ from src.schemas import (
 )
 from src.verification import (
     _period_years,
+    apply_scale,
     normalize_currency,
     parse_decimal,
     question_slots,
@@ -108,6 +109,26 @@ def _normalize_label(value):
     return re.sub(r"[^a-z0-9]+", " ", str(value or "").lower()).strip()
 
 
+# Different companies name the same line item differently; only exact synonyms belong here.
+METRIC_SYNONYMS = {
+    **dict.fromkeys(("revenue", "revenues", "total revenue", "total revenues", "net sales", "total net sales", "total sales"), "revenue"),
+    **dict.fromkeys(("net income", "net earnings", "net profit"), "net income"),
+}
+
+
+def _metric_key(metric):
+    label = _normalize_label(metric)
+    return METRIC_SYNONYMS.get(label, label)
+
+
+def _readable(value):
+    """383300000000.0 -> 383,300,000,000; anything that is not a number is left alone."""
+    number = parse_decimal(value)
+    if number is None:
+        return value
+    return f"{int(number):,}" if number == number.to_integral_value() else f"{number:,f}"
+
+
 class QuestionsProcessor:
     def __init__(self, settings, retriever, llm_client=None, reranker=None, facts_db=None):
         self.settings = settings
@@ -181,7 +202,7 @@ class QuestionsProcessor:
             header = (
                 f"[document_id={chunk.get('document_id')} chunk_id={chunk.get('chunk_id')} "
                 f"page={chunk.get('page')} company={chunk.get('company') or 'unknown'} "
-                f"year={chunk.get('year') or 'unknown'} context={prefix or 'none'}]"
+                f"year={chunk.get('year') or 'unknown'} units={chunk.get('units') or 'as written'} context={prefix or 'none'}]"
             )
             body = sanitize_chunk_text(chunk.get("text", ""))
             if self.settings.parent_expansion and hasattr(self.retriever, "neighbors"):
@@ -331,8 +352,10 @@ class QuestionsProcessor:
             candidates.append((coverage, col_coverage, len(row_tokens), row))
         if not candidates:
             return None
-        best_key = max((coverage, col_coverage, length) for coverage, col_coverage, length, _row in candidates)
-        best = [row for coverage, col_coverage, length, row in candidates if (coverage, col_coverage, length) == best_key]
+        # A tidier column header must not outrank another table that disagrees: among the
+        # best-matching row labels, every candidate has to hold the same value.
+        best_key = max((coverage, length) for coverage, _col, length, _row in candidates)
+        best = [row for coverage, _col, length, row in candidates if (coverage, length) == best_key]
         distinct_values = {row["value_num"] for row in best}
         if len(distinct_values) != 1:
             return None
@@ -423,6 +446,7 @@ class QuestionsProcessor:
                 "retrieval": retrieval_meta,
             }
         emit("verify")
+        apply_scale(extraction, used)
         verification = verify_extraction(extraction, used, question)
         cited = None
         for chunk in used:
@@ -560,7 +584,12 @@ class QuestionsProcessor:
                 entry["reason"] = "empty_context"
                 entries.append(entry)
                 continue
-            system, user = build_messages(question, context, "number")
+            # The context holds one company only, so ask for its figure, not for the comparison.
+            single = (
+                f"{question}\nReturn only the figure for {label} that this comparison needs. "
+                "Other companies are handled separately; do not compare or pick a winner."
+            )
+            system, user = build_messages(single, context, "number")
             emit("extract", label)
             try:
                 extraction, usage = self.llm.extract(system, user, NumberExtraction)
@@ -572,6 +601,7 @@ class QuestionsProcessor:
                 entry["reason"] = "not_found"
                 entries.append(entry)
                 continue
+            apply_scale(extraction, used)
             verification = verify_extraction(extraction, used, question)
             cited = None
             for chunk in used:
@@ -579,7 +609,7 @@ class QuestionsProcessor:
                     cited = chunk
                     break
             entry["metric"] = extraction.metric
-            entry["currency"] = extraction.currency
+            entry["currency"] = normalize_currency(extraction.currency)
             entry["scale"] = extraction.scale
             entry["fiscal_period"] = extraction.fiscal_period
             entry["citations"] = [self._citation_for(cited, extraction.quote)] if cited is not None else []
@@ -606,7 +636,7 @@ class QuestionsProcessor:
             def consistency_key(entry):
                 years = _period_years(entry["fiscal_period"]) if entry["fiscal_period"] else set()
                 period_key = ",".join(sorted(years)) if years else _normalize_label(entry["fiscal_period"])
-                return (_normalize_label(entry["metric"]), period_key)
+                return (_metric_key(entry["metric"]), period_key)
 
             key_groups = {}
             for entry in eligible:
@@ -703,7 +733,9 @@ class QuestionsProcessor:
         winner = tied[0]
         comparison["winner"] = winner["company"]
         comparison["comparison_complete"] = len(eligible) == len(entries)
-        summary_parts = [f"{entry['company']}: {entry['value']} {entry['currency'] or ''}".strip() for entry in entries]
+        summary_parts = [
+            f"{entry['company']}: {_readable(entry['value'])} {entry['currency'] or ''}".strip() for entry in entries
+        ]
         complete = comparison["comparison_complete"]
         return {
             "status": "answered" if complete else "partial",

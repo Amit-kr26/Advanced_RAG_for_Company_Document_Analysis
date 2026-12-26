@@ -4,7 +4,16 @@ Ask questions about annual reports and get answers you can check. Every answer i
 
 PDF, CSV, DOCX and HTML in. FastAPI and React. Works with any chat model behind an OpenAI-compatible API; embeddings and reranking run locally.
 
-<!-- screenshots -->
+![An answer with its highlighted source page](docs/screenshots/answer-with-source.png)
+
+<details>
+<summary>More screenshots: comparison, performance dashboard, mobile dark theme</summary>
+
+![Company comparison with chart, table and citations](docs/screenshots/comparison.png)
+![Performance dashboard](docs/screenshots/performance.png)
+<img src="docs/screenshots/mobile-dark.png" alt="Mobile layout in the dark theme" width="300">
+
+</details>
 
 ## Retrieval and answering techniques
 
@@ -23,7 +32,23 @@ PDF, CSV, DOCX and HTML in. FastAPI and React. Works with any chat model behind 
 
 ## Evaluation
 
-<!-- results -->
+Measured on the Apple and Tesla FY2023 annual reports (210 pages) with 37 hand-written questions, 6 of them unanswerable.
+
+**Answers** ([details](evals/results.md)): 26 of 31 answerable questions correct (84%), no wrong value given, and all 6 unanswerable questions refused. The set was also used to find and fix bugs, so treat it as a development set rather than a held-out benchmark.
+
+**Retrieval** over the 29 questions that have a gold page ([`evals/ablate.py`](evals/ablate.py)):
+
+| Variant | Hit@5 | MRR@5 | Seconds per query |
+|---|---|---|---|
+| Dense only | 0.72 | 0.51 | 0.03 |
+| BM25 only | 0.76 | 0.42 | under 0.01 |
+| Hybrid (RRF) | 0.90 | 0.63 | 0.01 |
+| Hybrid + cross-encoder | 0.79 | 0.54 | 4.38 |
+| Hybrid + query decomposition | 0.86 | 0.60 | 78.82 |
+
+Hybrid retrieval clearly beat either half. Neither the small local cross-encoder nor query decomposition helped on this set (one question is about 3.4 points), so both are off by default. Decomposition needs a model call per query, and 2 of those 29 calls failed and fell back to the plain question. Contextual retrieval is implemented but not measured here.
+
+To reproduce: `uv run python -m evals.fetch_docs`, then `uv run python -m evals.build_corpus` (parses the PDFs and prints a corpus id), then `uv run python -m evals.ablate --corpus-id <id>` and, with the app running, `uv run python -m evals.run_eval --corpus-id <id> --golden evals/golden.jsonl`.
 
 ## Architecture
 

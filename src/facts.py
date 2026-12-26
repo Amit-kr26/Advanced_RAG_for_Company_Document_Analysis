@@ -6,7 +6,13 @@ import sqlite3
 from decimal import Decimal
 from pathlib import Path
 
-from src.verification import CURRENCY_PATTERN, parse_decimal, scale_factor
+from src.verification import (
+    CURRENCY_PATTERN,
+    SHARE_COUNT_LABEL,
+    UNSCALED_LABEL,
+    parse_decimal,
+    scale_factor,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -15,8 +21,6 @@ SCALE_PATTERN = re.compile(
     r"(?:\bin\s+(?:(?:u\.?s\.?\s*)?dollars?\s+in\s+|[$€£₹¥]\s*)?|\(\s*[$€£₹¥]?\s*|[$€£₹¥]\s*)(thousands|millions|billions|trillions)\b",
     re.IGNORECASE,
 )
-UNSCALED_LABEL = re.compile(r"per\s+(?:\w+\s+)?share|\beps\b|%|percent|margin|ratio|\brate\b|employees|headcount", re.IGNORECASE)
-SHARE_COUNT_LABEL = re.compile(r"\bshares?\b", re.IGNORECASE)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS facts (
@@ -147,7 +151,9 @@ def build_facts(parsed_dir, documents, db_path, merged_dir=None):
                 for row_label, col_label, value_raw, value in table_rows(table):
                     label = f"{row_label} {col_label}"
                     row_unit = unit
-                    if UNSCALED_LABEL.search(label) or "%" in value_raw:
+                    # "Gross margin" is money; a margin written with decimals is a percentage.
+                    ratio = "margin" in label.lower() and "." in value_raw
+                    if ratio or UNSCALED_LABEL.search(label) or "%" in value_raw:
                         scaled, row_unit = value, None
                     elif SHARE_COUNT_LABEL.search(label) and unit:
                         # Share counts often use a different scale than the caption; let RAG read them.

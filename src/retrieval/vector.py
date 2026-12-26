@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 from rank_bm25 import BM25Okapi
 
+from src.facts import table_unit
 from src.llm import LLMClient
 from src.retrieval.fusion import RRF_K
 from src.retrieval.index_store import make_index_store
@@ -63,6 +64,13 @@ class VectorRetriever:
                 raise RuntimeError(
                     f"Embedding dimensions {stored.dimensions} do not match configured {settings.embedding_dimensions} for document {document_id}"
                 )
+            # Unit captions ("in millions") usually sit outside the table chunk itself.
+            units = {
+                page.get("page"): table_unit(page.get("text"))[1]
+                for page in (report.get("content") or {}).get("pages") or []
+            }
+            for chunk in chunks:
+                chunk["units"] = units.get(chunk.get("page"))
             start = len(self.chunks)
             self.entries.append(
                 {"document": document, "chunks": chunks, "index": stored, "start": start}
@@ -170,6 +178,7 @@ class VectorRetriever:
                     "company": document.get("company"),
                     "year": document.get("year"),
                     "type": chunk.get("type"),
+                    "units": chunk.get("units"),
                     "context_prefix": chunk.get("context_prefix") or "",
                     "distance": dense_scores.get(global_index),
                     "bm25_score": sparse_scores.get(global_index, 0.0),

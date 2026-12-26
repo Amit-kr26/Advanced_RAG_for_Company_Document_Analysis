@@ -14,6 +14,9 @@ CURRENCY_ALIASES = {
     "us$": "USD",
     "usd": "USD",
     "us dollars": "USD",
+    "us dollar": "USD",
+    "dollar": "USD",
+    "dollars": "USD",
     "american dollars": "USD",
     "€": "EUR",
     "eur": "EUR",
@@ -114,6 +117,39 @@ def scale_factor(scale):
     return Decimal(1)
 
 
+UNSCALED_LABEL = re.compile(r"per\s+(?:\w+\s+)?share|\beps\b|%|percent|\bratios?\b|\brate\b|employees|headcount", re.IGNORECASE)
+SHARE_COUNT_LABEL = re.compile(r"\bshares?\b", re.IGNORECASE)
+
+
+def apply_scale(extraction, chunks):
+    """Do the unit arithmetic in code: models copy figures well and multiply them badly."""
+    raw = str(getattr(extraction, "value_raw", None) or "")
+    value = parse_decimal(raw)
+    figure = re.search(r"\d[\d,]*(?:\.\d+)?", raw)
+    if getattr(extraction, "status", None) != "answered" or value is None or figure is None:
+        return
+    metric = str(getattr(extraction, "metric", None) or "")
+    # A unit word right after the figure wins. Otherwise only a table cell may take a unit,
+    # from the model or the page caption: a count in prose stays as written.
+    written = f"{raw} {extraction.quote}"
+    word = re.search(re.escape(figure.group()) + r"(?:\.0+)?\s*(thousand|million|billion|trillion)s?\b", written, re.IGNORECASE)
+    scale = word.group(1).lower() if word else None
+    if not scale:
+        cited = next((chunk for chunk in chunks if chunk.get("chunk_id") == extraction.chunk_id), {})
+        lines = str(cited.get("text", "")).splitlines()
+        if "%" not in raw and any("|" in line and figure.group() in line for line in lines):
+            scale = extraction.scale or (None if SHARE_COUNT_LABEL.search(metric) else cited.get("units"))
+    if UNSCALED_LABEL.search(metric) or "%" in raw:
+        scale = None
+    if not extraction.currency:
+        symbol = re.search(r"[$€£₹¥]", f"{raw} {extraction.quote}")
+        extraction.currency = symbol.group() if symbol else None
+    normalized = value * scale_factor(scale)
+    extraction.scale = scale
+    extraction.value_normalized = format(normalized, "f")
+    extraction.final_answer = float(normalized)
+
+
 def question_slots(question):
     text = str(question or "")
     years = set(YEAR_PATTERN.findall(text))
@@ -187,6 +223,12 @@ def verify_extraction(extraction, retrieved_chunks, question):
                 issues.append(f"Fiscal period {fiscal_period} does not state a year")
             elif not (period_years & slots["years"]):
                 issues.append(f"Fiscal period {fiscal_period} does not match the question year")
+    scale = getattr(extraction, "scale", None)
+    if scale and scale_factor(scale) != 1:
+        evidence = f"{quote} {cited.get('text', '')} {cited.get('units') or ''}"
+        stated = re.findall(r"thousand|million|billion|trillion|lakh|crore|\$000|\b[mbk]n?\b", evidence, re.IGNORECASE)
+        if scale_factor(scale) not in {scale_factor(found) for found in stated}:
+            issues.append(f"Scale {scale} is not stated in the evidence")
     value_raw = getattr(extraction, "value_raw", None)
     value_normalized = getattr(extraction, "value_normalized", None)
     final_answer = getattr(extraction, "final_answer", None)

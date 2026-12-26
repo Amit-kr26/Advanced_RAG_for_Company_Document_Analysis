@@ -15,7 +15,10 @@ Copy document_id, chunk_id and page exactly from the cited context block."""
 NUMBER_INSTRUCTIONS = """Extract one numeric value.
 Copy the value exactly as written into value_raw.
 Convert value_raw to value_normalized as a plain number string, applying the stated scale and handling parenthesised negatives.
-Copy currency, scale and fiscal_period exactly as stated near the value, or null when not stated.
+scale is the unit word that applies to the figure (thousands, millions, billions), from the text or the units= field of the context block, or null. Never apply it to per-share amounts, percentages or head counts.
+Copy currency as stated, or null when not stated.
+fiscal_period is the year the figure belongs to, taken from its column header or sentence. Give it whenever the evidence shows a year.
+For a table figure, quote the whole table row.
 final_answer must equal value_normalized as a number."""
 
 NAME_INSTRUCTIONS = """Extract the single name asked for, exactly as written in the evidence."""
