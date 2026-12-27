@@ -74,6 +74,8 @@ class FactsLookup:
             unexplained = question_tokens - FILLER_WORDS - row_tokens - col_tokens - company_tokens - years
             if unexplained:
                 continue
+            if re.search(r"change|\bvs\b|%", row["col_label"] or "", re.IGNORECASE):
+                continue  # a year-on-year change column, not the figure itself
             if years:
                 col_years = set(re.findall(r"(?:19|20)\d{2}", row["col_label"] or ""))
                 if col_years:
@@ -86,6 +88,9 @@ class FactsLookup:
                 if row_currency is None or row_currency not in slots["currencies"]:
                     continue
             candidates.append((coverage, col_coverage, len(row_tokens), row))
+        # A column headed with the asked year beats one where the year is only implied by the filing.
+        dated = [entry for entry in candidates if years & set(re.findall(r"(?:19|20)\d{2}", entry[3]["col_label"] or ""))]
+        candidates = dated or candidates
         if not candidates:
             return None
         # A tidier column header must not outrank another table that disagrees: among the

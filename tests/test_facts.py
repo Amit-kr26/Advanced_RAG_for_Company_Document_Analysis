@@ -225,3 +225,18 @@ def test_stacked_header_rows_become_one_column_label():
         ("Net income", "Years ended 2023", "97"),
         ("Net income", "Years ended 2022", "99"),
     ]
+
+
+def test_dated_cells_win_over_change_columns_and_undated_ones(tmp_path):
+    head = [{"text": "", "column_header": True}, {"text": "2023", "column_header": True}, {"text": "Change", "column_header": True}, {"text": "", "column_header": True}]
+    body = [{"text": "Net income"}, {"text": "97"}, {"text": "8"}, {"text": "55"}]
+    parsed = tmp_path / "parsed"
+    parsed.mkdir()
+    table = {"table_id": 1, "page": 1, "markdown": "", "json": {"data": {"grid": [head, body]}}}
+    (parsed / "d.json").write_text(json.dumps({"tables": [table]}))
+    documents = [{"document_id": "d", "company": "Acme", "year": 2023, "filename": "a.pdf"}]
+    build_facts(parsed, documents, tmp_path / "facts.db")
+    processor = QuestionsProcessor.__new__(QuestionsProcessor)
+    processor.facts_db = tmp_path / "facts.db"
+    processor.retriever = type("R", (), {"documents": documents})()
+    assert processor._facts_lookup("What was Acme net income in 2023?")["final_answer"] == 97

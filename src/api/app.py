@@ -47,7 +47,7 @@ def create_app(settings, store=None, llm_client=None, pipeline_factory=None, pro
             await jobs.queue.aclose()
 
     app = FastAPI(
-        title="Evidence Desk API",
+        title="Advanced RAG for Company Document Analysis",
         description="Upload company filings and ask questions answered from verified evidence.",
         version="3.0.0",
         lifespan=lifespan,

@@ -3,6 +3,7 @@ import { ask } from "../api";
 import { stageLabel } from "../format";
 import type { Corpus, Example, Turn } from "../types";
 import AnswerCard from "./AnswerCard";
+import Overview from "./Overview";
 import type { Source } from "./SourcePanel";
 
 const TYPES = [
@@ -23,10 +24,10 @@ function examplesFor(corpus: Corpus): Example[] {
   return [`What was the total revenue${about}?`, `Who is the auditor${about}?`].map((question) => ({ question, instant: false }));
 }
 
-const GROUPS = [
-  [true, "Read straight from a table", "answers at once"],
-  [false, "Needs the language model", "can take a minute or more"],
-] as const;
+function heading({ documents }: Corpus): string {
+  const pages = documents.reduce((total, d) => total + (d.pages ?? 1), 0);
+  return `${documents.length} ${documents.length === 1 ? "document" : "documents"}, ${pages.toLocaleString("en-US")} pages`;
+}
 
 export default function Ask({ corpus, onCite }: { corpus?: Corpus; onCite: (source: Source) => void }) {
   const storageKey = `turns:${corpus?.corpus_id}`;
@@ -67,6 +68,8 @@ export default function Ask({ corpus, onCite }: { corpus?: Corpus; onCite: (sour
     }
   };
 
+  const others = examplesFor(corpus).filter((e) => !e.instant && !turns.some((t) => t.question === e.question));
+
   const submit = (event: FormEvent) => {
     event.preventDefault();
     void run(question.trim(), schema);
@@ -76,8 +79,8 @@ export default function Ask({ corpus, onCite }: { corpus?: Corpus; onCite: (sour
     <div className="ask">
       {!turns.length && (
         <div className="intro">
-          <h2>Ask the filings. Check the page.</h2>
-          <p>Each answer links to the passage it came from, highlighted on the original page.</p>
+          <h2>{heading(corpus)}</h2>
+          <p>Ask a question in plain words. Every answer links to the page it was read from.</p>
         </div>
       )}
       <form onSubmit={submit}>
@@ -86,7 +89,7 @@ export default function Ask({ corpus, onCite }: { corpus?: Corpus; onCite: (sour
           id="question"
           rows={2}
           maxLength={4000}
-          placeholder="Ask about these filings"
+          placeholder="Ask about these documents"
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
           onKeyDown={(e) => {
@@ -120,23 +123,19 @@ export default function Ask({ corpus, onCite }: { corpus?: Corpus; onCite: (sour
         </article>
       ))}
 
-      <section className="examples" aria-label="Example questions">
-        {GROUPS.map(([instant, title, hint]) => {
-          const list = examplesFor(corpus).filter((e) => e.instant === instant && !turns.some((t) => t.question === e.question));
-          return list.length > 0 && (
-            <div key={title}>
-              <h2>{title} <span>{hint}</span></h2>
-              <ul>
-                {list.map((e) => (
-                  <li key={e.question}>
-                    <button disabled={busy} onClick={() => void run(e.question, "auto")}>{e.question}</button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          );
-        })}
-      </section>
+      {!turns.length && <Overview corpus={corpus} disabled={busy} onAsk={(text) => void run(text, "auto")} />}
+      {others.length > 0 && (
+        <section className="examples" aria-label="Example questions">
+          <h3>Questions to try <span>these use the language model, so they take longer</span></h3>
+          <ul>
+            {others.map((e) => (
+              <li key={e.question}>
+                <button disabled={busy} onClick={() => void run(e.question, "auto")}>{e.question}</button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
   );
 }

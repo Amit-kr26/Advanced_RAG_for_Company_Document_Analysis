@@ -14,26 +14,47 @@ from src.store import CorpusStore
 ROOT = Path(__file__).resolve().parents[1]
 
 
-# Line items people ask about. The ones the table lookup can answer become one-click examples.
-LINE_ITEMS = (
-    "total net sales", "total revenue", "total revenues", "net income", "operating income",
-    "income from operations", "total assets", "gross margin",
-)
+# Rows of the overview table, with the names different filers use for each.
+ROWS = {
+    "Revenue": ("total net sales", "total revenue", "total revenues"),
+    "Gross margin": ("gross margin",),
+    "Operating income": ("operating income", "income from operations"),
+    "Net income": ("net income",),
+    "Total assets": ("total assets",),
+}
 
 
-def example_questions(settings, version_dir, documents, per_company=2):
+def example_questions(settings, version_dir, documents):
+    """Figures the table lookup can answer, plus a few questions that need the model."""
     retriever = type("Listing", (), {"documents": documents})()
     processor = QuestionsProcessor(settings, retriever, llm_client=object(), facts_db=version_dir / "facts.db")
-    instant = []
+    examples = []
     for document in documents:
-        candidates = (f"What was {document['company']} {item} in {document['year']}?" for item in LINE_ITEMS)
-        instant += [question for question in candidates if processor._facts_lookup(question)][:per_company]
-    first, second = documents[0], documents[-1]
+        company, year = document["company"], document["year"]
+        for row, names in ROWS.items():
+            for name in names:
+                question = f"What was {company} {name} in {year}?"
+                answer = processor._facts_lookup(question)
+                # Money only: a "gross margin" of 72.7 is a percentage, not a figure for this table.
+                if answer and abs(answer["final_answer"]) >= 1_000_000:
+                    examples.append({"question": question, "instant": True, "company": company, "row": row, "value": answer["final_answer"]})
+                    break
+    names = [document["company"] for document in documents]
+    year = documents[0]["year"]
     slower = [
-        f"Who is the independent auditor of {first['company']}?",
-        f'Which company had higher total revenue in {first["year"]}, "{first["company"]}" or "{second["company"]}"?',
+        f"Who is the independent auditor of {names[0]}?",
+        f'Which company had higher total revenue in {year}, "{names[0]}" or "{names[-1]}"?',
+        f"How many employees did {names[-1]} have worldwide?",
     ]
-    return [{"question": q, "instant": True} for q in instant] + [{"question": q, "instant": False} for q in slower]
+    return examples + [{"question": question, "instant": False} for question in slower]
+
+
+def refresh_examples(settings, store, corpus):
+    """Cheap to redo, so an existing demo picks up new example questions without a rebuild."""
+    version = corpus["version"]
+    manifest = store.load_manifest(corpus["corpus_id"], version)
+    manifest["examples"] = example_questions(settings, store.version_dir(corpus["corpus_id"], version), corpus["documents"])
+    store.write_manifest(corpus["corpus_id"], version, manifest)
 
 
 def main():
@@ -45,6 +66,7 @@ def main():
     store = CorpusStore(settings.data_dir)
     existing = next((corpus for corpus in store.list_corpora() if corpus["examples"]), None)
     if existing and not args.force:
+        refresh_examples(settings, store, existing)
         print(existing["corpus_id"])
         return
     fetch_docs.main()

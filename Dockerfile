@@ -21,6 +21,9 @@ RUN apt-get update \
     && useradd --create-home --uid 1000 appuser
 WORKDIR /app
 COPY --from=deps /app/.venv ./.venv
+# OCR weights and the tokenizer come from hosts that are not always reachable at run time, so bake them in.
+RUN EASYOCR_MODULE_PATH=/app/models/easyocr TIKTOKEN_CACHE_DIR=/app/models/tiktoken .venv/bin/python -c \
+    "import easyocr, tiktoken; easyocr.Reader(['en'], gpu=False, verbose=False); tiktoken.get_encoding('o200k_base')"
 COPY app.py LICENSE ./
 COPY src ./src
 COPY evals/__init__.py evals/fetch_docs.py evals/build_corpus.py ./evals/
@@ -28,13 +31,14 @@ COPY --from=ui /ui/dist ./frontend/dist
 RUN mkdir -p data && chown appuser:appuser data
 USER appuser
 
-# Models are downloaded on first use and kept on the data volume.
+# The remaining models are downloaded on first use and kept on the data volume.
 ENV PYTHONUNBUFFERED=1 \
     PATH="/app/.venv/bin:$PATH" \
     HOST=0.0.0.0 \
     PORT=8000 \
     HF_HOME=/app/data/models/huggingface \
-    EASYOCR_MODULE_PATH=/app/data/models/easyocr
+    EASYOCR_MODULE_PATH=/app/models/easyocr \
+    TIKTOKEN_CACHE_DIR=/app/models/tiktoken
 
 EXPOSE 8000
 CMD ["python", "app.py"]

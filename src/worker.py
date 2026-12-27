@@ -34,7 +34,7 @@ class WorkerSettings:
     functions = [build_corpus]
     on_startup = startup
     redis_settings = RedisSettings.from_dsn(settings.redis_url or "redis://localhost:6379")
-    # ponytail: one build at a time (parsing is CPU-bound and publishing assumes one writer);
+    # One build at a time: parsing is CPU-bound and publishing assumes a single writer;
     # per-corpus locks in Redis are needed before running several workers.
     max_jobs = 1
     health_check_interval = 30

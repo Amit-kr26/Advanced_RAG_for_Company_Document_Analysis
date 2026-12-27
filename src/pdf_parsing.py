@@ -468,7 +468,8 @@ class JsonReportProcessor:
                 table_md = self._table_to_md(table_json_obj)
                 table_html = ""
             prov = self._first_prov(table_data)
-            table_page_num = prov.get('page_no', 0) if isinstance(prov.get('page_no'), int) else 0
+            # Formats without pages (DOCX, HTML) put all text on page 1, so tables belong there too.
+            table_page_num = prov.get('page_no') if isinstance(prov.get('page_no'), int) else 1
             bbox = prov.get('bbox') or {}
             if not isinstance(bbox, dict):
                 bbox = {}

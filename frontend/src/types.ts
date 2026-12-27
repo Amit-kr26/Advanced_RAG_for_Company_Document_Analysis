@@ -1,5 +1,5 @@
 export interface Doc { document_id: string; filename: string; company?: string | null; year?: number | null; pages?: number }
-export interface Example { question: string; instant: boolean }
+export interface Example { question: string; instant: boolean; company?: string; row?: string; value?: number }
 export interface Corpus { corpus_id: string; version: number; documents: Doc[]; document_count: number; examples?: Example[] }
 export interface Job { status: string; stage: string; error?: string | null }
 export interface Citation { document_id: string; filename?: string; company?: string; page: number | null; chunk_id: string; quote: string }

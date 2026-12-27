@@ -43,7 +43,7 @@ export default function App() {
   return (
     <div className="shell">
       <header className="topbar">
-        <h1>Evidence Desk</h1>
+        <h1>Company Document Analysis</h1>
         <nav aria-label="Views">
           <button aria-current={view === "ask" ? "page" : undefined} onClick={() => setView("ask")}>Ask</button>
           <button aria-current={view === "metrics" ? "page" : undefined} onClick={() => setView("metrics")}>Performance</button>
