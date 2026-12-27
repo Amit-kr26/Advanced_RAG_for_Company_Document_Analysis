@@ -45,3 +45,13 @@ def test_ingestion_embeds_verbalized_table_text(settings, tmp_path):
     assert any("Item: Assets" in text for text in llm.embedded)
     assert not any("| Item |" in text for text in llm.embedded)
     assert any("Plain prose." in text for text in llm.embedded)
+
+
+def test_row_labels_survive_an_unnamed_column_and_pieces_differ():
+    rows = "\n".join(f"| Line item {n} | {n * 1000} |" for n in range(60))
+    page = {"page": 1, "text": f"|  | 2023 |\n|---|---|\n{rows}"}
+    chunks, _prefix = TextSplitter(chunk_size=100)._split_page(page)
+    embedded = [chunk["embed_text"] for chunk in chunks if chunk["type"] == "table"]
+    assert len(embedded) > 1 and len(set(embedded)) == len(embedded)
+    assert "Line item 59; 2023: 59000." in embedded[-1]
+    assert "Line item 59" not in embedded[0]

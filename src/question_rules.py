@@ -113,3 +113,14 @@ def _readable(value):
     if number is None:
         return value
     return f"{int(number):,}" if number == number.to_integral_value() else f"{number:,f}"
+
+
+def named_documents(question, documents):
+    """Ids of the documents whose company the question names, or None to search everything."""
+    words = f" {_normalize_label(question)} "
+    named = {
+        document["document_id"]
+        for document in documents
+        if (label := _normalize_label(document.get("company"))) and f" {label} " in words
+    }
+    return sorted(named) or None

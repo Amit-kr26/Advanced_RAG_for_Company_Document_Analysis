@@ -61,7 +61,8 @@ class TextSplitter:
             if header is None:
                 header = cells
                 continue
-            pairs = [f"{name}: {value}" for name, value in zip(header, cells) if name and value]
+            # Statements leave the row-label column unnamed; its cell still has to be searchable.
+            pairs = [f"{name}: {value}" if name else value for name, value in zip(header, cells) if value]
             if pairs:
                 sentences.append("; ".join(pairs) + ".")
         return " ".join(sentences)
@@ -114,7 +115,8 @@ class TextSplitter:
                         "type": "table",
                         "context_prefix": heading_prefix,
                         "table_id": table_id,
-                        "embed_text": self._verbalize_table(lines, heading_prefix, page),
+                        # Each piece is indexed by its own rows (the header is repeated in every piece).
+                        "embed_text": self._verbalize_table(text.split("\n"), heading_prefix, page),
                     }
                 )
         return result

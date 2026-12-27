@@ -1,6 +1,7 @@
 import pytest
 from fakes import FakeRetriever, RecordingLLM
 
+from src.question_rules import named_documents
 from src.questions_processing import QuestionsProcessor, infer_schema
 from src.schemas import NumberExtraction
 
@@ -156,3 +157,10 @@ def test_unknown_schema_rejected(settings, documents):
     processor, _ = make_processor(settings, documents, RecordingLLM(number_responder))
     with pytest.raises(ValueError):
         processor.process_question("Anything?", "bogus")
+
+
+def test_questions_naming_a_company_search_only_its_documents():
+    documents = [{"document_id": "a", "company": "Apple"}, {"document_id": "t", "company": "Tesla"}]
+    assert named_documents("What was Apple's net income?", documents) == ["a"]
+    assert named_documents("Compare Apple and Tesla revenue", documents) == ["a", "t"]
+    assert named_documents("How big is the pineapple market?", documents) is None

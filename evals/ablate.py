@@ -13,6 +13,7 @@ from evals.metrics import mrr_at_k, recall_at_k
 from evals.run_eval import load_golden, select
 from src.config import Settings
 from src.llm import LLMClient
+from src.question_rules import named_documents
 from src.retrieval import VectorRetriever
 from src.retrieval.expand import decompose, multi_query_retrieve
 from src.retrieval.rerank import CrossEncoderReranker
@@ -49,17 +50,23 @@ def main():
     reranker = CrossEncoderReranker(settings)
     by_company = {d["company"]: d["document_id"] for d in documents}
 
+    def scope(q):
+        return named_documents(q, documents)
+
     def dense(q):
-        return ranked(retriever, retriever._dense_candidates(llm.embed_query(q), None, K))
+        return ranked(retriever, retriever._dense_candidates(llm.embed_query(q), scope(q), K))
 
     def bm25(q):
-        return ranked(retriever, retriever._bm25_candidates(q, None, K))
+        return ranked(retriever, retriever._bm25_candidates(q, scope(q), K))
 
-    def hybrid(q):
+    def unfiltered(q):
         return retriever.retrieve(q, top_n=K)
 
+    def hybrid(q):
+        return retriever.retrieve(q, top_n=K, document_ids=scope(q))
+
     def reranked(q):
-        return reranker.rerank(q, retriever.retrieve(q, top_n=CANDIDATES), K)
+        return reranker.rerank(q, retriever.retrieve(q, top_n=CANDIDATES, document_ids=scope(q)), K)
 
     def expanded(q):
         try:
@@ -67,9 +74,15 @@ def main():
         except Exception:
             logging.warning("Decomposition failed, searching the question only: %r", q)
             return hybrid(q)
-        return multi_query_retrieve(retriever, [q, *queries], K)
+        return multi_query_retrieve(retriever, [q, *queries], K, scope(q))
 
-    variants = {"Dense only": dense, "BM25 only": bm25, "Hybrid (RRF)": hybrid, "Hybrid + cross-encoder": reranked}
+    variants = {
+        "Hybrid, searching every report": unfiltered,
+        "Dense only": dense,
+        "BM25 only": bm25,
+        "Hybrid (RRF)": hybrid,
+        "Hybrid + cross-encoder": reranked,
+    }
     if args.only:
         variants = {name: search for name, search in variants.items() if name == args.only}
     if args.expansion:

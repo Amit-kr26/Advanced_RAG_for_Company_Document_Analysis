@@ -12,6 +12,7 @@ from src.question_rules import (
     add_usage,
     emit,
     infer_schema,
+    named_documents,
 )
 from src.retrieval.expand import decompose, multi_query_retrieve, rewrite
 from src.retrieval.fusion import fuse
@@ -29,6 +30,7 @@ class QuestionsProcessor(FactsLookup, Comparison):
         self.facts_db = facts_db
 
     def _retrieve(self, question, top_n, document_ids=None):
+        document_ids = document_ids or self._scope(question)
         candidates = max(top_n, self.settings.rerank_candidates) if self.reranker is not None else top_n
         queries = self._queries(question)
         emit("retrieve", f"{len(queries)} queries" if len(queries) > 1 else "")
@@ -40,6 +42,9 @@ class QuestionsProcessor(FactsLookup, Comparison):
             emit("rerank", f"{len(chunks)} candidates")
             chunks = self.reranker.rerank(question, chunks, top_n, usage=_spent())
         return chunks
+
+    def _scope(self, question):
+        return named_documents(question, getattr(self.retriever, "documents", []))
 
     def _queries(self, question):
         """The question, plus its sub-queries when query expansion is on (planned once per call)."""
@@ -68,7 +73,7 @@ class QuestionsProcessor(FactsLookup, Comparison):
             if not query:
                 return result
             chunks = self._retrieve(question, 10)
-            chunks = fuse([self.retriever.retrieve(query, top_n=10), chunks], 10)
+            chunks = fuse([self.retriever.retrieve(query, top_n=10, document_ids=self._scope(question)), chunks], 10)
             retry = self._single(question, kind, chunks=chunks)
         except Exception:
             logger.warning("Corrective retry failed; keeping the first result", exc_info=True)
