@@ -40,7 +40,7 @@ uv run python app.py
 
 The demo collection is the annual reports of Apple, Microsoft, NVIDIA and Tesla (482 pages). The script downloads them and parses them on CPU, which takes about an hour.
 
-The image build downloads the OCR and tokenizer files. The embedding and layout models are downloaded on first use and kept on the data volume.
+The image build downloads the OCR and tokenizer files. The embedding, reranking and layout models are downloaded on first use and kept on the data volume.
 
 To put a demo online, set `READ_ONLY=true` so visitors cannot upload or delete. Compose publishes the API on localhost only; set `API_KEY` or `READ_ONLY` before exposing it.
 
