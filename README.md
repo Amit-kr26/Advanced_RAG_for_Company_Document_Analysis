@@ -56,7 +56,7 @@ Optional, all off by default:
 
 | Setting | Effect |
 |---|---|
-| `RERANKER=cross-encoder` or `llm` | Reorder the retrieved passages |
+| `RERANKER=cross-encoder`, `llm` or `none` | Replace the ColBERT reranking with another method, or skip it |
 | `CONTEXTUAL_RETRIEVAL` | Add a model-written line of context to each chunk before indexing |
 | `QUERY_EXPANSION` | Split compound questions into several searches |
 | `CORRECTIVE_RETRY` | Rewrite the query and try once more when nothing verifiable comes back |

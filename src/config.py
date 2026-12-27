@@ -221,9 +221,9 @@ class Settings:
             log_level=log_level,
             tokenizer_encoding=_env_str("TOKENIZER_ENCODING", "o200k_base"),
             trust_proxy=_env_str("TRUST_PROXY", "").lower() in ("1", "true", "yes"),
-            reranker=_env_str("RERANKER", "none").lower(),
+            reranker=_env_str("RERANKER", "colbert").lower(),
             reranker_model=_env_str(
-                "RERANKER_MODEL", COLBERT_MODEL if _env_str("RERANKER", "none").lower() == "colbert" else DEFAULT_RERANKER_MODEL
+                "RERANKER_MODEL", COLBERT_MODEL if _env_str("RERANKER", "colbert").lower() == "colbert" else DEFAULT_RERANKER_MODEL
             ),
             rerank_candidates=_env_int("RERANK_CANDIDATES", 50, minimum=1, maximum=200),
             agent_max_steps=_env_int("AGENT_MAX_STEPS", 3, minimum=1, maximum=8),

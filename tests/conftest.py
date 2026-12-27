@@ -10,6 +10,8 @@ def settings(tmp_path, monkeypatch):
     monkeypatch.setenv("LLM_CHAT_MODEL", "test-chat")
     monkeypatch.setenv("HOST", "127.0.0.1")
     monkeypatch.delenv("API_KEY", raising=False)
+    monkeypatch.setenv("RERANKER", "none")  # tests never download a model
+    monkeypatch.delenv("RERANKER_MODEL", raising=False)
     return Settings.from_env(tmp_path)
 
 
