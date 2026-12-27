@@ -44,6 +44,7 @@ def example_questions(settings, version_dir, documents):
     slower = [
         f"Who is the independent auditor of {names[0]}?",
         f'Which company had higher total revenue in {year}, "{names[0]}" or "{names[-1]}"?',
+        f"What was {names[0]}'s revenue growth in {year}, as a percentage?",
         f"How many employees did {names[-1]} have worldwide?",
     ]
     return examples + [{"question": question, "instant": False} for question in slower]
