@@ -68,6 +68,8 @@ class TextSplitter:
         return " ".join(sentences)
 
     def _split_table(self, lines, page, heading_prefix, table_id):
+        # Parsers pad cells to line columns up; the padding costs chunk and model tokens and carries nothing.
+        lines = [re.sub(r"-{3,}", "---", re.sub(r" {2,}", " ", line)) for line in lines]
         header = []
         rows = lines
         if len(lines) >= 2 and lines[1].lstrip().startswith("|") and "---" in lines[1]:
