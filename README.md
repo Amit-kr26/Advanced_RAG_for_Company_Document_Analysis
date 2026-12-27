@@ -9,9 +9,10 @@ It also works out growth and ratios from two cited figures, compares companies a
 ![An answer next to the page it was read from](docs/screenshots/answer-with-source.png)
 
 <details>
-<summary>Company comparison, performance page and mobile view</summary>
+<summary>Comparison, calculation, performance page and mobile view</summary>
 
 ![Comparison of two companies](docs/screenshots/comparison.png)
+![A growth figure computed from two cited values](docs/screenshots/calculation.png)
 ![Performance page](docs/screenshots/performance.png)
 <img src="docs/screenshots/mobile-dark.png" alt="Phone layout in the dark theme" width="300">
 
