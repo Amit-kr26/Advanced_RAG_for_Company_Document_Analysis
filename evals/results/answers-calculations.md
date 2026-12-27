@@ -4,12 +4,12 @@
 
 | Route | Correct | Wrong | Refused | Answered the unanswerable | Refused the unanswerable |
 |---|---|---|---|---|---|
-| rag | 17 | 0 | 1 | 0 | 0 |
-| all | 17 | 0 | 1 | 0 | 0 |
+| rag | 18 | 0 | 0 | 0 | 0 |
+| all | 18 | 0 | 0 | 0 | 0 |
 
 | Schema | Total | Answerable | Answered rate | Accuracy | Abstention acc. | Citation acc. | p50 latency (s) |
 |---|---|---|---|---|---|---|---|
-| calculation | 18 | 18 | 0.94 | 0.94 | - | 1.00 | 7.99 |
+| calculation | 18 | 18 | 1.00 | 1.00 | - | 1.00 | 11.01 |
 
 ## Per question
 
@@ -18,7 +18,7 @@
 | What was Microsoft's revenue growth in percent in fiscal 2023? | 6.88 | 6.88 | correct |
 | What was NVIDIA's revenue growth in percent in fiscal 2024? | 125.85 | 125.85 | correct |
 | By what percentage did Microsoft's net income change from fiscal 2022 to fiscal 2023? | -0.52 | -0.52 | correct |
-| By what percentage did NVIDIA's net income change from fiscal 2023 to fiscal 2024? | 581.32 | N/A | not_found |
+| By what percentage did NVIDIA's net income change from fiscal 2023 to fiscal 2024? | 581.32 | 581.32 | correct |
 | How fast did Microsoft's research and development spending grow in fiscal 2023, as a percentage? | 10.95 | 10.95 | correct |
 | How fast did NVIDIA's research and development spending grow in fiscal 2024, as a percentage? | 18.2 | 18.2 | correct |
 | What was the percentage change of Microsoft's total assets from fiscal 2022 to fiscal 2023? | 12.92 | 12.92 | correct |

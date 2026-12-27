@@ -2,7 +2,7 @@
 
 Question answering over annual reports. An answer comes with the quote it was taken from, the page number and a highlighted image of that page. If the quote or the figure cannot be checked against the retrieved text, the app says it has no verified answer.
 
-It accepts PDF, DOCX, HTML and CSV. The backend is FastAPI, the interface is React, embeddings run locally, and the chat model can be any OpenAI-compatible endpoint.
+It also works out growth and ratios from two cited figures, compares companies and understands follow-ups such as "and in 2022?". It accepts PDF, DOCX, HTML and CSV. The backend is FastAPI, the interface is React, embeddings run locally, and the chat model can be any OpenAI-compatible endpoint.
 
 ![Headline figures from four annual reports](docs/screenshots/start.png)
 
@@ -45,50 +45,61 @@ To put a demo online, set `READ_ONLY=true` so visitors cannot upload or delete. 
 
 ## How a question is answered
 
-1. **Table lookup.** If the question matches one unambiguous table cell (company, line item, year), the value is read from SQLite and no model is called.
-2. **Retrieval.** Otherwise, dense vectors and BM25 are searched and merged with reciprocal rank fusion. Tables are kept whole when chunking, or split by row with the header repeated.
-3. **Extraction.** The model returns a figure or name with the exact quote it used.
-4. **Checks.** Code confirms that the quote is in the cited chunk, the figure is in the quote, and the year and currency match the question. Units such as "in millions" are applied by code.
+1. **Scope.** A follow-up is first rewritten as a standalone question. A question that names a company searches only that company's documents.
+2. **Table lookup.** If the question matches one unambiguous table cell (company, line item, year), the value is read from SQLite and no model is called.
+3. **Retrieval.** Dense vectors and BM25 are merged with reciprocal rank fusion, and the top 50 are reranked with ColBERT (late interaction, on CPU). Each table piece is indexed with its row labels and column headers.
+4. **Extraction.** The model returns a figure or name with the exact quote it used.
+5. **Checks.** Code confirms that the quote is in the cited chunk, the figure is in the quote, and the year and currency match the question. Units such as "in millions" are applied by code.
 
-Comparisons run steps 2 to 4 once per company and refuse to rank figures that differ in metric, period or currency.
+Comparisons run steps 3 to 5 once per company and refuse to rank figures that differ in metric, period or currency. For growth, ratios and differences the model only names the two figures to fetch; code does the arithmetic and shows the formula with both sources.
 
-Optional, all off by default:
-
-| Setting | Effect |
-|---|---|
-| `RERANKER=cross-encoder`, `llm` or `none` | Replace the ColBERT reranking with another method, or skip it |
-| `CONTEXTUAL_RETRIEVAL` | Add a model-written line of context to each chunk before indexing |
-| `QUERY_EXPANSION` | Split compound questions into several searches |
-| `CORRECTIVE_RETRY` | Rewrite the query and try once more when nothing verifiable comes back |
-| `PARENT_EXPANSION` | Include neighbouring chunks from the same page |
+| Setting | Default | Effect |
+|---|---|---|
+| `RERANKER` | `colbert` | Or `cross-encoder`, `llm`, `none` |
+| `CONTEXTUAL_RETRIEVAL` | off | Add a model-written line of context to each chunk before indexing |
+| `QUERY_EXPANSION` | off | Split compound questions into several searches |
+| `CORRECTIVE_RETRY` | off | Rewrite the query and try once more when nothing verifiable comes back |
+| `PARENT_EXPANSION` | off | Include neighbouring chunks from the same page |
 
 There is also a multi-step mode (`schema: agent`) for questions that need several lookups.
 
+Text from documents is passed to the model as untrusted data, and an answer that is not backed by its quote is dropped, so instructions planted in a file cannot dictate a figure.
+
 ## Evaluation
 
-37 questions on the Apple and Tesla FY2023 reports, asked against the four-company demo collection. Six of them have no answer in the documents.
+**Question set.** [`evals/build_xbrl.py`](evals/build_xbrl.py) builds 204 lookup questions and 36 calculation questions from the structured data each company filed with the SEC, so the expected answers do not come from a model. Apple and Tesla were used for development; Microsoft and NVIDIA were held out.
 
-| Answerable questions | Correct | Refused | Wrong |
+**Retrieval** on the 92 held-out questions with a known page:
+
+| Step | Hit@5 | MRR@5 |
+|---|---|---|
+| Hybrid search over all four reports | 0.48 | 0.31 |
+| Search only the named company | 0.53 | 0.33 |
+| Keep row labels in indexed tables | 0.60 | 0.41 |
+| Strip table padding | 0.59 | 0.42 |
+| Rerank with ColBERT | **0.77** | **0.59** |
+
+For comparison on the final index: dense only 0.41, BM25 only 0.35, cross-encoder reranking 0.61. Full tables: [held-out](evals/results/retrieval-test.md), [development](evals/results/retrieval-dev.md).
+
+**Answers**, on a fixed sample of 50 held-out questions, 45 of them answerable, with the same chat model before and after:
+
+| | Correct | Wrong | Refused |
 |---|---|---|---|
-| 31 | 28 (90%) | 2 | 1 |
+| Before the changes above | 21 | 6 | 18 |
+| Now | **35 (78%)** | **3** | **7** |
 
-All 6 unanswerable questions were refused. The wrong answer is Apple's cash: the model took the "Cash" line from the investment table instead of "cash and cash equivalents", and the checks passed it because that figure is printed on the page. Results move by a question or two between runs.
+All 5 unanswerable questions were refused both times. The 18 held-out calculation questions were all correct. Per question: [before](evals/results/answers-before.md), [now](evals/results/answers-test.md), [calculations](evals/results/answers-calculations.md).
 
-The questions and expected answers were drafted with an LLM from the parsed reports and have not been checked by hand. I also used this set to find bugs, so it measures the development set and not unseen questions. [Per-question results](evals/results.md).
+**What did not help**
 
-Retrieval alone, on the 29 questions that have a known page:
+- Corrective retry, on 50 development questions: the same number correct, but wrong answers rose from 3 to 7 because refusals became guesses. It stays off.
+- The cross-encoder trails ColBERT by a wide margin on both splits.
+- Searching page images (ColModernVBERT) took 36 seconds a page on CPU and did not rank the right page first in a spot check.
+- Contextual retrieval, query expansion and the multi-step mode are not measured on this set.
 
-| Variant | Hit@5 | MRR@5 | Seconds per query |
-|---|---|---|---|
-| Dense only | 0.72 | 0.51 | 0.04 |
-| BM25 only | 0.59 | 0.43 | under 0.01 |
-| Hybrid | 0.83 | 0.64 | 0.01 |
-| Hybrid with cross-encoder | 0.83 | 0.54 | 2.44 |
-| Hybrid with query expansion | 0.86 | 0.67 | 11.27 |
+The questions are templated, the held-out sample is small, and a figure's page was located by matching its printed value and label. A second set of 37 hand-phrased questions, drafted with an LLM and used for debugging, is answered 31 of 31 with all 6 unanswerable ones refused ([results](evals/results/answers-original.md)).
 
-Hybrid search does clearly better than either half. The cross-encoder ranked the right page lower, so it is off. Query expansion gained one question for an extra model call on every query, so it is off too. The other optional settings have been run but not measured.
-
-To reproduce: `uv run python -m evals.build_corpus` prints a collection id. Then run `uv run python -m evals.ablate --corpus-id <id>`, and with the app running, `uv run python -m evals.run_eval --corpus-id <id> --golden evals/golden.jsonl`.
+To reproduce: `uv run python -m evals.build_corpus` prints a collection id. Then run `uv run python -m evals.ablate --corpus-id <id> --golden evals/xbrl.jsonl --split test`, and with the app running, `uv run python -m evals.run_eval --corpus-id <id> --golden evals/xbrl.jsonl --split test --sample 50`.
 
 ## Architecture
 
@@ -110,6 +121,8 @@ Every upload builds a new version of a collection and switches to it only when t
 |---|---|
 | `src/pipeline.py` | Parse, chunk, embed, extract table facts |
 | `src/questions_processing.py` | Retrieve, extract and verify |
+| `src/calculation.py`, `src/followup.py` | Arithmetic over cited figures, follow-up rewriting |
+| `src/mcp_server.py` | Tools for MCP clients |
 | `src/facts_lookup.py`, `src/comparison.py` | Table lookup and company comparison |
 | `src/verification.py` | Units and evidence checks |
 | `src/retrieval/` | Vector and BM25 search, fusion, reranking |
@@ -149,6 +162,10 @@ The schema is at `/openapi.json`.
 | `POST /api/v1/corpora/{id}/batch-questions` | Up to 50 questions |
 | `GET /api/v1/corpora/{id}/documents/{doc}/pages/{n}?quote=` | Highlighted page image |
 | `GET /api/v1/stats` | Latency, tokens and outcomes |
+
+## Use from an assistant
+
+With the app running, `uv run --extra mcp python -m src.mcp_server` is an MCP server (stdio) with two tools, `list_collections` and `ask`. Set `APP_URL` and `API_KEY` if needed.
 
 ## Development
 

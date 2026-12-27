@@ -1,19 +1,23 @@
 # Evaluation results
 
-The questions and expected answers in `golden.jsonl` were drafted with an LLM from the parsed reports and have not been checked by hand. The same set was used to find bugs, so treat these numbers as a development set.
-
 37 questions, 0 failed on provider errors and are excluded.
+
+| Route | Correct | Wrong | Refused | Answered the unanswerable | Refused the unanswerable |
+|---|---|---|---|---|---|
+| facts_sql | 10 | 0 | 0 | 0 | 0 |
+| rag | 21 | 0 | 0 | 0 | 6 |
+| all | 31 | 0 | 0 | 0 | 6 |
 
 | Schema | Total | Answerable | Answered rate | Accuracy | Abstention acc. | Citation acc. | p50 latency (s) |
 |---|---|---|---|---|---|---|---|
-| number | 30 | 25 | 0.77 | 0.88 | 1.00 | 0.92 | 2.45 |
-| name | 5 | 4 | 0.80 | 1.00 | 1.00 | 1.00 | 2.01 |
-| comparative | 2 | 2 | 1.00 | 1.00 | - | - | 9.38 |
+| number | 30 | 25 | 0.83 | 1.00 | 1.00 | 1.00 | 4.30 |
+| name | 5 | 4 | 0.80 | 1.00 | 1.00 | 1.00 | 5.73 |
+| comparative | 2 | 2 | 1.00 | 1.00 | - | - | 10.64 |
 
 | Schema | Recall@k | MRR@k |
 |---|---|---|
-| number | 0.81 | 0.63 |
-| name | 0.89 | 1.00 |
+| number | 1.00 | 0.86 |
+| name | 0.95 | 1.00 |
 
 ## Per question
 
@@ -22,15 +26,15 @@ The questions and expected answers in `golden.jsonl` were drafted with an LLM fr
 | What was Apple's total net sales in fiscal 2023? | 383285000000 | 383285000000 | correct |
 | What was Apple's total net sales in fiscal 2022? | 394328000000 | 394328000000 | correct |
 | What was Apple's net income in fiscal 2023? | 96995000000 | 96995000000 | correct |
-| What was Apple's operating income in fiscal 2023? | 114301000000 | N/A | not_found |
+| What was Apple's operating income in fiscal 2023? | 114301000000 | 114301000000 | correct |
 | How much did Apple spend on research and development in fiscal 2023? | 29915000000 | 29915000000 | correct |
 | What was Apple's gross margin in dollars in fiscal 2023? | 169148000000 | 169148000000 | correct |
 | What were iPhone net sales in fiscal 2023? | 200583000000 | 200583000000 | correct |
 | What were Mac net sales in fiscal 2023? | 29357000000 | 29357000000 | correct |
-| What were Apple's Services net sales in fiscal 2023? | 85200000000 | N/A | not_found |
+| What were Apple's Services net sales in fiscal 2023? | 85200000000 | 85200000000 | correct |
 | What were Apple's total assets at the end of fiscal 2023? | 352583000000 | 352583000000 | correct |
 | What were Apple's total liabilities at the end of fiscal 2023? | 290437000000 | 290437000000 | correct |
-| How much cash and cash equivalents did Apple hold at the end of fiscal 2023? | 29965000000 | 28359000000 | WRONG |
+| How much cash and cash equivalents did Apple hold at the end of fiscal 2023? | 29965000000 | 29965000000 | correct |
 | What dividends per share did Apple declare in fiscal 2023? | 0.94 | 0.94 | correct |
 | How many full-time equivalent employees did Apple have as of September 30, 2023? | 161000 | 161000 | correct |
 | Who is Apple's independent auditor? | Ernst & Young LLP | Ernst & Young LLP | correct |
