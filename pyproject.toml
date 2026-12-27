@@ -41,6 +41,9 @@ build-backend = "hatchling.build"
 qdrant = [
     "qdrant-client>=1.21",
 ]
+mcp = [
+    "mcp>=2",
+]
 
 [dependency-groups]
 dev = [
