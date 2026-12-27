@@ -78,6 +78,7 @@ def _env_url(name, default=""):
 
 LOCAL_EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
 DEFAULT_RERANKER_MODEL = "Xenova/ms-marco-MiniLM-L-6-v2"
+COLBERT_MODEL = "answerdotai/answerai-colbert-small-v1"
 
 
 @dataclass(frozen=True)
@@ -129,8 +130,8 @@ class Settings:
             raise ValueError("CHUNK_OVERLAP_TOKENS must be smaller than CHUNK_SIZE_TOKENS")
         if self.max_total_mb < self.max_file_size_mb:
             raise ValueError("MAX_TOTAL_MB must be >= MAX_FILE_SIZE_MB")
-        if self.reranker not in ("none", "llm", "cross-encoder"):
-            raise ValueError(f"RERANKER must be 'none', 'llm' or 'cross-encoder', got {self.reranker!r}")
+        if self.reranker not in ("none", "llm", "cross-encoder", "colbert"):
+            raise ValueError(f"RERANKER must be 'none', 'llm', 'cross-encoder' or 'colbert', got {self.reranker!r}")
         if self.embedding_backend not in ("local", "api"):
             raise ValueError(f"EMBEDDING_BACKEND must be 'local' or 'api', got {self.embedding_backend!r}")
         if self.vector_store not in ("faiss", "qdrant"):
@@ -221,7 +222,9 @@ class Settings:
             tokenizer_encoding=_env_str("TOKENIZER_ENCODING", "o200k_base"),
             trust_proxy=_env_str("TRUST_PROXY", "").lower() in ("1", "true", "yes"),
             reranker=_env_str("RERANKER", "none").lower(),
-            reranker_model=_env_str("RERANKER_MODEL", DEFAULT_RERANKER_MODEL),
+            reranker_model=_env_str(
+                "RERANKER_MODEL", COLBERT_MODEL if _env_str("RERANKER", "none").lower() == "colbert" else DEFAULT_RERANKER_MODEL
+            ),
             rerank_candidates=_env_int("RERANK_CANDIDATES", 50, minimum=1, maximum=200),
             agent_max_steps=_env_int("AGENT_MAX_STEPS", 3, minimum=1, maximum=8),
             parent_expansion=_env_bool("PARENT_EXPANSION"),

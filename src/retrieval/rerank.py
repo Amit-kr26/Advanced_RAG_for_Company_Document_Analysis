@@ -65,6 +65,45 @@ def _cross_encoder(model_name, cache_dir):
     return TextCrossEncoder(model_name=model_name, cache_dir=cache_dir)
 
 
+@lru_cache(maxsize=2)
+def _late_interaction(model_name, cache_dir):
+    from fastembed import LateInteractionTextEmbedding
+
+    return LateInteractionTextEmbedding(model_name=model_name, cache_dir=cache_dir)
+
+
+def _passage(chunk, limit):
+    return f"{chunk.get('company') or ''} {chunk.get('context_prefix') or ''}\n{chunk.get('text', '')}"[:limit]
+
+
+class ColbertReranker:
+    """Late interaction (ColBERT): each query token is matched to its closest passage token."""
+
+    name = "colbert"
+
+    def __init__(self, settings, encoder=None, max_block_chars=2000):
+        self.settings = settings
+        self.encoder = encoder
+        self.max_block_chars = max_block_chars
+        # Passage vectors do not depend on the query, and one corpus is asked many times.
+        self._vectors = {}
+
+    def rerank(self, query, chunks, top_n, usage=None):
+        if len(chunks) <= 1:
+            return chunks[:top_n]
+        encoder = self.encoder or _late_interaction(self.settings.reranker_model, str(self.settings.model_cache_dir))
+        texts = [_passage(chunk, self.max_block_chars) for chunk in chunks]
+        missing = [text for text in dict.fromkeys(texts) if text not in self._vectors]
+        if len(self._vectors) + len(missing) > 5000:
+            self._vectors, missing = {}, list(dict.fromkeys(texts))
+        if missing:
+            self._vectors.update(zip(missing, encoder.passage_embed(missing), strict=True))
+        query_vectors = next(iter(encoder.query_embed(query)))
+        scores = [float((query_vectors @ self._vectors[text].T).max(axis=1).sum()) for text in texts]
+        order = sorted(range(len(chunks)), key=lambda index: scores[index], reverse=True)
+        return [chunks[index] for index in order[:top_n]]
+
+
 class CrossEncoderReranker:
     """Local cross-encoder: no LLM calls, deterministic."""
 
@@ -79,10 +118,7 @@ class CrossEncoderReranker:
         if len(chunks) <= 1:
             return chunks[:top_n]
         encoder = self.encoder or _cross_encoder(self.settings.reranker_model, str(self.settings.model_cache_dir))
-        texts = [
-            f"{chunk.get('company') or ''} {chunk.get('context_prefix') or ''}\n{chunk.get('text', '')}"[: self.max_block_chars]
-            for chunk in chunks
-        ]
+        texts = [_passage(chunk, self.max_block_chars) for chunk in chunks]
         scores = list(encoder.rerank(query, texts))
         order = sorted(range(len(chunks)), key=lambda index: scores[index], reverse=True)
         return [chunks[index] for index in order[:top_n]]

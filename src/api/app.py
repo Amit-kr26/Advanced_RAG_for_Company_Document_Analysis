@@ -14,7 +14,7 @@ from src.api.routes import AnswerCache, ProcessorCache, RouterDeps, build_router
 from src.llm import LLMClient
 from src.metrics_store import MetricsStore
 from src.pipeline import Pipeline
-from src.retrieval.rerank import CrossEncoderReranker, LLMReranker
+from src.retrieval.rerank import ColbertReranker, CrossEncoderReranker, LLMReranker
 from src.store import CorpusStore
 
 logger = logging.getLogger(__name__)
@@ -28,6 +28,8 @@ def create_app(settings, store=None, llm_client=None, pipeline_factory=None, pro
         reranker = LLMReranker(settings, llm_client)
     elif reranker is None and settings.reranker == "cross-encoder":
         reranker = CrossEncoderReranker(settings)
+    elif reranker is None and settings.reranker == "colbert":
+        reranker = ColbertReranker(settings)
     jobs = JobManager(settings, store, pipeline_factory)
     limiters = RateLimiters(settings)
     require_api_key = require_api_key_factory(settings, limiters)

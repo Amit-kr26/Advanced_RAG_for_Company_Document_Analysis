@@ -7,16 +7,17 @@ import argparse
 import json
 import logging
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from evals.metrics import mrr_at_k, recall_at_k
 from evals.run_eval import load_golden, select
-from src.config import Settings
+from src.config import COLBERT_MODEL, Settings
 from src.llm import LLMClient
 from src.question_rules import named_documents
 from src.retrieval import VectorRetriever
 from src.retrieval.expand import decompose, multi_query_retrieve
-from src.retrieval.rerank import CrossEncoderReranker
+from src.retrieval.rerank import ColbertReranker, CrossEncoderReranker
 from src.store import CorpusStore
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,6 +49,7 @@ def main():
     llm = LLMClient(settings)
     retriever = VectorRetriever(settings, version_dir / "vector_dbs", version_dir / "chunked", documents, llm)
     reranker = CrossEncoderReranker(settings)
+    colbert = ColbertReranker(replace(settings, reranker_model=COLBERT_MODEL))
     by_company = {d["company"]: d["document_id"] for d in documents}
 
     def scope(q):
@@ -68,6 +70,9 @@ def main():
     def reranked(q):
         return reranker.rerank(q, retriever.retrieve(q, top_n=CANDIDATES, document_ids=scope(q)), K)
 
+    def late(q):
+        return colbert.rerank(q, retriever.retrieve(q, top_n=CANDIDATES, document_ids=scope(q)), K)
+
     def expanded(q):
         try:
             queries, _usage = decompose(llm, q)
@@ -82,6 +87,7 @@ def main():
         "BM25 only": bm25,
         "Hybrid (RRF)": hybrid,
         "Hybrid + cross-encoder": reranked,
+        "Hybrid + ColBERT": late,
     }
     if args.only:
         variants = {name: search for name, search in variants.items() if name == args.only}

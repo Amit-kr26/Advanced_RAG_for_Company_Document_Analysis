@@ -87,3 +87,19 @@ def test_processor_uses_reranker_with_candidates(settings, documents):
     processor._retrieve("question", 5)
     assert retriever.calls[0] == {"query": "question", "document_ids": None}
     assert reranker.calls[0]["top_n"] == 5
+
+
+def test_colbert_orders_passages_by_best_token_matches():
+    import numpy as np
+
+    from src.retrieval.rerank import ColbertReranker
+
+    class Encoder:
+        def passage_embed(self, texts):
+            return [np.array([[1.0, 0.0], [0.0, 1.0]]) if "both" in text else np.array([[1.0, 0.0]]) for text in texts]
+
+        def query_embed(self, query):
+            return [np.array([[1.0, 0.0], [0.0, 1.0]])]
+
+    chunks = [{"text": "one"}, {"text": "both"}]
+    assert ColbertReranker(None, encoder=Encoder()).rerank("q", chunks, 1) == [{"text": "both"}]
