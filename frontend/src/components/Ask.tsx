@@ -60,7 +60,9 @@ export default function Ask({ corpus, onCite }: { corpus?: Corpus; onCite: (sour
     setBusy(true);
     const started = performance.now();
     try {
-      const answer = await ask(corpus.corpus_id, text, kind, (stage) => update((t) => ({ ...t, stages: [...t.stages, stage] })));
+      // Oldest first; a follow-up such as "and in 2022?" is read against these.
+      const history = turns.filter((t) => t.answer).slice(0, 3).map((t) => t.answer!.interpreted_as ?? t.question).reverse();
+      const answer = await ask(corpus.corpus_id, text, kind, history, (stage) => update((t) => ({ ...t, stages: [...t.stages, stage] })));
       update((t) => ({ ...t, answer, seconds: (performance.now() - started) / 1000 }));
     } catch (err) {
       update((t) => ({ ...t, error: (err as Error).message }));

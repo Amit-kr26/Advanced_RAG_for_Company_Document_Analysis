@@ -3,6 +3,7 @@ import logging
 from src.calculation import Calculation
 from src.comparison import Comparison
 from src.facts_lookup import FactsLookup
+from src.followup import standalone_question
 from src.llm import LLMClient
 from src.prompts import build_messages, sanitize_chunk_text
 from src.question_rules import (
@@ -250,7 +251,7 @@ class QuestionsProcessor(FactsLookup, Comparison, Calculation):
             "retrieval": retrieval_meta,
         }
 
-    def process_question(self, question, schema="auto", on_event=None):
+    def process_question(self, question, schema="auto", on_event=None, history=()):
         if not isinstance(question, str) or not question.strip():
             raise ValueError("Question must not be empty")
         question = question.strip()
@@ -262,6 +263,9 @@ class QuestionsProcessor(FactsLookup, Comparison, Calculation):
         state = {"usage": {}, "queries": None, "on_event": on_event}
         token = _CALL.set(state)
         try:
+            asked = question
+            question, usage = standalone_question(self.llm, question, list(history))
+            add_usage(state["usage"], usage)
             if requested == "agent":
                 result = self._agentic(question)
             else:
@@ -276,6 +280,8 @@ class QuestionsProcessor(FactsLookup, Comparison, Calculation):
                         result = self._corrective(question, kind, result)
         finally:
             _CALL.reset(token)
+        if question != asked:
+            result["interpreted_as"] = question
         if state["usage"]:
             result["usage"] = add_usage(add_usage({}, result.get("usage")), state["usage"])
         return result

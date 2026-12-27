@@ -20,6 +20,7 @@ export default function AnswerCard({ turn, corpusId, onCite }: { turn: Turn; cor
 
   return (
     <>
+      {answer.interpreted_as && <p className="note">Read as: {answer.interpreted_as}</p>}
       <p className="value">{formatValue(answer.final_answer)}{answer.calculation?.unit === "percent" && "%"}</p>
       {magnitude(answer.final_answer) && <p className="magnitude">{magnitude(answer.final_answer)}</p>}
       <p className={`verdict ${tone}`}>{verdict}</p>

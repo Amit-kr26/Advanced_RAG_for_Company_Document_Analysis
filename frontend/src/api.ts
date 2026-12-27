@@ -48,11 +48,11 @@ export function parseSse(buffer: string): { events: { event: string; data: unkno
   return { events, rest };
 }
 
-export async function ask(corpusId: string, question: string, schema: string, onStage: (stage: Stage) => void): Promise<Answer> {
+export async function ask(corpusId: string, question: string, schema: string, history: string[], onStage: (stage: Stage) => void): Promise<Answer> {
   const response = await request(`/api/v1/corpora/${corpusId}/questions/stream`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question, schema }),
+    body: JSON.stringify({ question, schema, history }),
   });
   const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";

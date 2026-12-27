@@ -7,6 +7,7 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -155,6 +156,8 @@ def build_router(deps: RouterDeps):
         question: str = Field(min_length=1, max_length=settings.max_question_chars)
         schema_: str | None = Field(default=None, alias="schema")
         corpus_id: str | None = None
+        # Earlier questions of the same conversation, oldest first, for follow-ups.
+        history: list[Annotated[str, Field(max_length=settings.max_question_chars)]] = Field(default=[], max_length=5)
 
     class BatchRequest(BaseModel):
         model_config = {"populate_by_name": True}
@@ -291,7 +294,7 @@ def build_router(deps: RouterDeps):
             if on_event is not None:
                 on_event(stage, detail)
 
-        cache_key = (corpus_id, version, payload.question.strip(), (payload.schema_ or "auto").lower())
+        cache_key = (corpus_id, version, payload.question.strip(), (payload.schema_ or "auto").lower(), tuple(payload.history))
         cached = deps.answer_cache.get(cache_key)
         if cached is not None:
             result = copy.deepcopy(cached)
@@ -300,7 +303,10 @@ def build_router(deps: RouterDeps):
             result["usage"] = {}
         else:
             try:
-                result = await run_in_threadpool(processor.process_question, payload.question, payload.schema_ or "auto", record_event)
+                extra = {"history": payload.history} if payload.history else {}
+                result = await run_in_threadpool(
+                    processor.process_question, payload.question, payload.schema_ or "auto", record_event, **extra
+                )
             except ValueError as exc:
                 raise AppError(400, "invalid_question", str(exc)) from None
             except RuntimeError:
