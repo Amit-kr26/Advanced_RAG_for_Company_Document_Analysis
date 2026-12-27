@@ -118,10 +118,11 @@ def scale_factor(scale):
 
 
 UNSCALED_LABEL = re.compile(r"per\s+(?:\w+\s+)?share|\beps\b|%|percent|\bratios?\b|\brate\b|employees|headcount", re.IGNORECASE)
+PER_SHARE = re.compile(r"per\s+(?:\w+\s+)?share|\beps\b", re.IGNORECASE)
 SHARE_COUNT_LABEL = re.compile(r"\bshares?\b", re.IGNORECASE)
 
 
-def apply_scale(extraction, chunks):
+def apply_scale(extraction, chunks, question=""):
     """Do the unit arithmetic in code: models copy figures well and multiply them badly."""
     raw = str(getattr(extraction, "value_raw", None) or "")
     figure = re.search(r"\d[\d,]*(?:\.\d+)?", raw)
@@ -143,10 +144,12 @@ def apply_scale(extraction, chunks):
         lines = str(cited.get("text", "")).splitlines()
         if "%" not in raw and any("|" in line and figure.group() in line for line in lines):
             scale = extraction.scale or (None if SHARE_COUNT_LABEL.search(metric) else cited.get("units"))
-    if UNSCALED_LABEL.search(metric) or "%" in raw:
+    # The model often names a per-share figure just "Basic", so the question counts too.
+    if UNSCALED_LABEL.search(metric) or PER_SHARE.search(question) or "%" in raw:
         scale = None
-    if value < 0 and re.search(r"\b(expenses?|costs?)\b", metric, re.IGNORECASE):
-        # Reconciliations print costs in parentheses; the amount spent is still positive.
+    spent = re.search(r"\b(expenses?|costs?|expenditures?|payments?|(re)?purchases?)\b", metric, re.IGNORECASE)
+    if value < 0 and spent and not re.search(r"\bbenefit", f"{metric} {extraction.quote}", re.IGNORECASE):
+        # Statements print money going out in parentheses; the amount spent is still positive.
         value, raw = -value, raw.strip("()- ")
         extraction.value_raw = raw
     if not extraction.currency:

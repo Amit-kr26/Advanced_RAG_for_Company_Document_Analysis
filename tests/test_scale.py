@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from src.question_rules import _metric_key
 from src.schemas import NumberExtraction
 from src.verification import apply_scale, normalize_currency
@@ -48,3 +50,22 @@ def test_wordy_figures_and_parenthesised_costs_are_read_correctly():
     cost = extract(value_raw="(29,915)", metric="research and development expense", quote="(29,915)")
     apply_scale(cost, [{"chunk_id": "c", "units": "millions", "text": "| Research and development expense | (29,915) |"}])
     assert cost.final_answer == 29_915_000_000
+
+
+def test_per_share_figures_and_tax_benefits_keep_their_value_and_sign():
+    chunks = [{"chunk_id": "c", "text": "| Basic | $ 4.73 |\n| Provision for (benefit from) income taxes | (5,001) |", "units": "millions"}]
+
+    def extraction(metric, raw, quote):
+        return SimpleNamespace(
+            status="answered", metric=metric, value_raw=raw, quote=quote, chunk_id="c", scale="millions", currency="USD"
+        )
+
+    eps = extraction("Basic", "4.73", "| Basic | $ 4.73 |")
+    apply_scale(eps, chunks, "What was basic EPS?")
+    assert eps.final_answer == 4.73
+    tax = extraction("income tax expense", "(5,001)", "Provision for (benefit from) income taxes | (5,001)")
+    apply_scale(tax, chunks, "What was the income tax expense?")
+    assert tax.final_answer == -5_001_000_000
+    capex = extraction("capital expenditures", "(5,001)", "Purchases of property | (5,001)")
+    apply_scale(capex, chunks, "What were capital expenditures?")
+    assert capex.final_answer == 5_001_000_000

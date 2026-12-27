@@ -159,7 +159,7 @@ class Comparison:
                 entry["reason"] = "not_found"
                 entries.append(entry)
                 continue
-            apply_scale(extraction, used)
+            apply_scale(extraction, used, question)
             verification = verify_extraction(extraction, used, question)
             cited = None
             for chunk in used:
