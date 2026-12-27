@@ -1,5 +1,6 @@
 import logging
 
+from src.calculation import Calculation
 from src.comparison import Comparison
 from src.facts_lookup import FactsLookup
 from src.llm import LLMClient
@@ -21,7 +22,7 @@ from src.verification import apply_scale, parse_decimal, verify_extraction
 logger = logging.getLogger(__name__)
 
 
-class QuestionsProcessor(FactsLookup, Comparison):
+class QuestionsProcessor(FactsLookup, Comparison, Calculation):
     def __init__(self, settings, retriever, llm_client=None, reranker=None, facts_db=None):
         self.settings = settings
         self.retriever = retriever
@@ -267,6 +268,8 @@ class QuestionsProcessor(FactsLookup, Comparison):
                 kind = infer_schema(question) if requested == "auto" else requested
                 if kind == "comparative":
                     result = self._comparative(question)
+                elif kind == "calculation":
+                    result = self._calculation(question)
                 else:
                     result = self._single(question, kind)
                     if self.settings.corrective_retry:
@@ -304,7 +307,9 @@ class QuestionsProcessor(FactsLookup, Comparison):
         if self.reranker is not None and gathered:
             gathered = self.reranker.rerank(question, gathered, min(len(gathered), 10), usage=_spent())
         kind = infer_schema(question)
-        if kind == "comparative":
+        if kind == "calculation":
+            result = self._calculation(question)
+        elif kind == "comparative":
             result = self._comparative(question, gathered=gathered)
         else:
             result = self._single(question, kind, chunks=gathered)

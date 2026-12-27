@@ -16,6 +16,7 @@ export interface Answer {
   comparative?: { winner: string | null; companies: CompanyEntry[] } | null;
   usage?: { total_tokens?: number };
   path?: string;
+  calculation?: { operation: string; unit: "percent" | "ratio" | "amount"; operands: { question: string; value: number }[] };
   cached?: boolean;
   corrected?: boolean;
   corpus_version?: number;

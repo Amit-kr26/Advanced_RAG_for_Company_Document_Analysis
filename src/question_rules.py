@@ -17,7 +17,7 @@ SCHEMA_BY_KIND = {
     "names": NamesExtraction,
     "boolean": BooleanExtraction,
 }
-VALID_SCHEMAS = set(SCHEMA_BY_KIND) | {"comparative", "auto", "agent"}
+VALID_SCHEMAS = set(SCHEMA_BY_KIND) | {"comparative", "calculation", "auto", "agent"}
 
 MIN_DIRECTION_WORDS = ("lowest", "smallest", "least", "minimum", "fewest", "lower", "less", "smaller")
 MAX_DIRECTION_WORDS = ("highest", "largest", "maximum", "greatest", "more", "higher", "bigger", "most")
@@ -63,6 +63,14 @@ def _has_word(lowered, words):
     return any(re.search(rf"\b{re.escape(word)}\b", lowered) for word in words)
 
 
+# Wording that usually asks for arithmetic. The planner can still answer with a plain lookup.
+CALCULATION = re.compile(
+    r"\b(growth|grew|grow|percent(age)? (change|of)|as a (percent(age)?|share) of|(?<!per )(share|fraction|proportion) of|"
+    r"ratio|margin percentage|by what percent(age)?|increase[ds]? (from|by|between)|decrease[ds]? (from|by|between)|"
+    r"change[ds]? (from|between)|difference between|how much (more|less))\b"
+)
+
+
 def infer_schema(question):
     text = str(question or "").strip()
     lowered = re.sub(r"\b(most recent(ly)?|at least|at most)\b", " ", text.lower())
@@ -73,6 +81,8 @@ def infer_schema(question):
     wants_list = bool(re.match(r"(can you\s+|please\s+)?list\b", lowered)) or bool(re.search(r"\blist\s+(the|all|those)\b", lowered)) or "names of" in lowered
     if wants_list:
         return "names"
+    if not lowered.startswith("which ") and CALCULATION.search(lowered):
+        return "calculation"
     if has_superlative:
         return "comparative"
     if has_direction and has_comparison_marker:

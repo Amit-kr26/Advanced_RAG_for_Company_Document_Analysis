@@ -20,10 +20,21 @@ export default function AnswerCard({ turn, corpusId, onCite }: { turn: Turn; cor
 
   return (
     <>
-      <p className="value">{formatValue(answer.final_answer)}</p>
+      <p className="value">{formatValue(answer.final_answer)}{answer.calculation?.unit === "percent" && "%"}</p>
       {magnitude(answer.final_answer) && <p className="magnitude">{magnitude(answer.final_answer)}</p>}
       <p className={`verdict ${tone}`}>{verdict}</p>
       {answer.reasoning_summary && <p className="reasoning">{answer.reasoning_summary}</p>}
+      {answer.calculation && (
+        <div className="scroll">
+          <table>
+            <tbody>
+              {answer.calculation.operands.map((o) => (
+                <tr key={o.question}><td>{o.question}</td><td className="num">{formatValue(o.value)}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       {bars.length > 1 && <BarChart bars={bars} label="Compared values" />}
       {companies.length > 0 && (
         <div className="scroll">

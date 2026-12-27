@@ -13,6 +13,7 @@ const TYPES = [
   ["names", "A list of names"],
   ["boolean", "Yes or no"],
   ["comparative", "Compare companies"],
+  ["calculation", "Growth or ratio"],
   ["agent", "Multi-step research"],
 ];
 
