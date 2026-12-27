@@ -104,8 +104,9 @@ class FactsLookup:
         value = parse_decimal(row["value_num"])
         if value is None or not value.is_finite():
             return None
-        if value < 0 and re.search(r"\b(expenses?|costs?)\b", row["row_label"], re.IGNORECASE):
-            return None  # parenthesised in a reconciliation: the sign is a presentation choice
+        if value < 0 and not re.search(r"\bloss", f"{row['row_label']} {question}", re.IGNORECASE):
+            # Usually a cash-flow adjustment or a reconciliation line, where the sign is presentation: leave it to retrieval.
+            return None
         final = int(value) if value == value.to_integral_value() else float(value)
         document = next((doc for doc in documents if doc["document_id"] == row["document_id"]), {})
         return {

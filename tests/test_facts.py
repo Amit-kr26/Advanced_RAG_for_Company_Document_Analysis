@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -240,3 +241,17 @@ def test_dated_cells_win_over_change_columns_and_undated_ones(tmp_path):
     processor.facts_db = tmp_path / "facts.db"
     processor.retriever = type("R", (), {"documents": documents})()
     assert processor._facts_lookup("What was Acme net income in 2023?")["final_answer"] == 97
+
+
+def test_negative_cells_are_left_to_retrieval_unless_a_loss_is_asked(settings, tmp_path):
+    facts = tmp_path / "facts.db"
+    with sqlite3.connect(facts) as connection:
+        connection.execute(
+            "CREATE TABLE facts (document_id, company, doc_year, page, table_id, row_label, col_label, value_raw, value_num, currency)"
+        )
+        connection.execute("INSERT INTO facts VALUES ('d1','Acme',2023,1,1,'Accounts receivable','2023','(586)','-586','USD')")
+        connection.execute("INSERT INTO facts VALUES ('d1','Acme',2023,1,1,'Net loss','2023','(40)','-40','USD')")
+    retriever = SimpleNamespace(documents=[{"document_id": "d1", "company": "Acme", "year": 2023}])
+    processor = QuestionsProcessor(settings, retriever, llm_client=object(), facts_db=facts)
+    assert processor._facts_lookup("What were Acme accounts receivable in 2023?") is None
+    assert processor._facts_lookup("What was Acme net loss in 2023?")["final_answer"] == -40
