@@ -148,7 +148,7 @@ The schema is at `/openapi.json`.
 | `POST /api/v1/corpora/{id}/questions/stream` | The same with progress as server-sent events |
 | `POST /api/v1/corpora/{id}/batch-questions` | Up to 50 questions |
 | `GET /api/v1/corpora/{id}/documents/{doc}/pages/{n}?quote=` | Highlighted page image |
-| `GET /api/v1/metrics` | Latency, tokens and outcomes |
+| `GET /api/v1/stats` | Latency, tokens and outcomes |
 
 ## Development
 

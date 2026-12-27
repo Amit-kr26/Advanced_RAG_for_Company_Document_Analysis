@@ -13,6 +13,8 @@ export default function App() {
   const [source, setSource] = useState<Source | null>(null);
   const [error, setError] = useState("");
   const [readOnly, setReadOnly] = useState(false);
+  // The key field only appears once the server asks for one.
+  const [needsKey, setNeedsKey] = useState(() => apiKey() !== "");
 
   const refresh = useCallback(async (preferred?: string) => {
     try {
@@ -25,7 +27,9 @@ export default function App() {
         return next.some((c) => c.corpus_id === wanted) ? wanted : (next.at(-1)?.corpus_id ?? "");
       });
     } catch (err) {
-      setError((err as Error).message);
+      const { message } = err as Error;
+      setError(message);
+      if (message.includes("API key")) setNeedsKey(true);
     }
   }, []);
 
@@ -49,7 +53,7 @@ export default function App() {
           <button aria-current={view === "metrics" ? "page" : undefined} onClick={() => setView("metrics")}>Performance</button>
         </nav>
         <a href="https://github.com/Amit-kr26/Advanced_RAG_for_Company_Document_Analysis">Source code</a>
-        {!readOnly && (
+        {needsKey && (
           <details className="key">
             <summary>API key</summary>
             <input

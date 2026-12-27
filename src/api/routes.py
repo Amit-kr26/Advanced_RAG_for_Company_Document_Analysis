@@ -353,7 +353,7 @@ def build_router(deps: RouterDeps):
 
         return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
 
-    @router.get("/api/v1/metrics")
+    @router.get("/api/v1/stats")
     async def api_metrics(request: Request, _auth=Depends(require_api_key)):
         check_limits(request, limiters.ask, settings)
         return await run_in_threadpool(deps.metrics.summary)

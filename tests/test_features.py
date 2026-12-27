@@ -53,7 +53,7 @@ def test_stream_emits_stages_then_result_and_records_metrics(settings):
         assert json.loads(events[1][1].removeprefix("data: "))["final_answer"] == 42
         failed = client.post(f"{base}/stream", json={"question": "boom"}).text
         assert "event: error" in failed and "provider_error" in failed
-        summary = client.get("/api/v1/metrics").json()
+        summary = client.get("/api/v1/stats").json()
         assert summary["total"] == 1
         assert summary["by_status"] == {"answered": 1}
         assert "retrieve" in summary["stage_ms"]

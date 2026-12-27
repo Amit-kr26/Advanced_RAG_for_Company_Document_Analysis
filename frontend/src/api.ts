@@ -19,7 +19,7 @@ const json = <T>(url: string, init?: RequestInit) => request(url, init).then((r)
 
 export const listCorpora = () => json<{ corpora: Corpus[]; read_only: boolean }>("/api/v1/corpora");
 export const getJob = (id: string) => json<Job>(`/api/v1/jobs/${id}`);
-export const getMetrics = () => json<Metrics>("/api/v1/metrics");
+export const getMetrics = () => json<Metrics>("/api/v1/stats");
 export const deleteCorpus = (id: string) => json(`/api/v1/corpora/${id}`, { method: "DELETE" });
 
 export function upload(files: File[], corpusId?: string) {
