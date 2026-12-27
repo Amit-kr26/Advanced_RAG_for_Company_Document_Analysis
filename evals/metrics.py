@@ -42,6 +42,24 @@ def is_correct(record):
     return any(exact_match(record.get("predicted"), gold, record.get("tolerance", 0.0)) for gold in golds)
 
 
+def outcome_table(records):
+    """Right, wrong and refused per answering route. A wrong answer costs far more than a refusal."""
+    counts = {}
+    for record in records:
+        answered = record.get("status") in ("answered", "partial")
+        if record.get("unanswerable"):
+            column = 3 if answered else 4
+        elif answered:
+            column = 0 if is_correct(record) else 1
+        else:
+            column = 2
+        counts.setdefault(record.get("path") or "rag", [0] * 5)[column] += 1
+    total = [sum(column) for column in zip(*counts.values(), strict=True)] or [0] * 5
+    lines = ["| Route | Correct | Wrong | Refused | Answered the unanswerable | Refused the unanswerable |", "|---|---|---|---|---|---|"]
+    lines += [f"| {name} | " + " | ".join(map(str, row)) + " |" for name, row in [*sorted(counts.items()), ("all", total)]]
+    return "\n".join(lines)
+
+
 def citation_hit(citations, gold_pages):
     if not gold_pages:
         return None

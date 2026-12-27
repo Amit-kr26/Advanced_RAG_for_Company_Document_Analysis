@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from evals.metrics import mrr_at_k, recall_at_k
-from evals.run_eval import load_golden
+from evals.run_eval import load_golden, select
 from src.config import Settings
 from src.llm import LLMClient
 from src.retrieval import VectorRetriever
@@ -33,6 +33,7 @@ def main():
     parser.add_argument("--corpus-id", required=True)
     parser.add_argument("--golden", default=str(ROOT / "evals" / "golden.jsonl"))
     parser.add_argument("--expansion", action="store_true", help="also measure query decomposition (calls the chat model)")
+    parser.add_argument("--split", choices=("dev", "test"))
     parser.add_argument("--only", help="run a single variant by name")
     parser.add_argument("--out")
     args = parser.parse_args()
@@ -74,7 +75,7 @@ def main():
     if args.expansion:
         variants["Hybrid + query decomposition"] = expanded
 
-    items = [item for item in load_golden(args.golden) if item.get("gold_pages") and not item.get("unanswerable")]
+    items = [item for item in select(load_golden(args.golden), args.split) if item.get("gold_pages") and not item.get("unanswerable")]
     rows = [f"| Retrieval ({len(items)} questions) | Hit@{K} | MRR@{K} | Seconds per query |", "|---|---|---|---|"]
     for name, search in variants.items():
         recalls, mrrs, started, failures = [], [], time.perf_counter(), 0

@@ -9,7 +9,13 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from evals.metrics import is_correct, summarize, to_markdown, to_retrieval_markdown
+from evals.metrics import (
+    is_correct,
+    outcome_table,
+    summarize,
+    to_markdown,
+    to_retrieval_markdown,
+)
 
 
 def load_golden(path):
@@ -32,6 +38,15 @@ def load_golden(path):
     return items
 
 
+def select(items, split=None, sample=None):
+    """One split of the set, optionally thinned to an evenly spaced sample that is the same every run."""
+    if split:
+        items = [item for item in items if item.get("split") == split]
+    if sample and sample < len(items):
+        items = [items[index * len(items) // sample] for index in range(sample)]
+    return items
+
+
 def ask(client, args, payload):
     """One question, retrying provider errors. Latency covers the last attempt only."""
     for attempt in range(args.retries + 1):
@@ -48,7 +63,7 @@ def ask(client, args, payload):
 
 
 def run(args):
-    golden = load_golden(args.golden)
+    golden = select(load_golden(args.golden), args.split, args.sample)
     headers = {"X-API-Key": args.api_key} if args.api_key else {}
     records = []
     log = Path(args.out).with_suffix(".records.jsonl") if args.out else None
@@ -88,7 +103,7 @@ def run(args):
     records = [record for record in records if record not in failed]
     print(f"{len(failed)} of {len(golden)} questions failed (provider or transport); excluded from the table below")
     summary = summarize(records)
-    table = to_markdown(summary)
+    table = f"{outcome_table(records)}\n\n{to_markdown(summary)}"
     print(table)
     retrieval_table = to_retrieval_markdown(summary)
     if retrieval_table:
@@ -119,6 +134,8 @@ def main():
     parser.add_argument("--corpus-id", required=True)
     parser.add_argument("--golden", required=True)
     parser.add_argument("--api-key", default=None)
+    parser.add_argument("--split", choices=("dev", "test"), help="only this split of the question set")
+    parser.add_argument("--sample", type=int, help="an evenly spaced subset of this size")
     parser.add_argument("--out", default=None)
     parser.add_argument("--concurrency", type=int, default=1, help="questions in flight at once")
     parser.add_argument("--timeout", type=float, default=900.0)
