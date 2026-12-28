@@ -1,18 +1,41 @@
 # Advanced RAG for Company Document Analysis
 
-Question answering over annual reports. An answer comes with the quote it was taken from, the page number and a highlighted image of that page. If the quote or the figure cannot be checked against the retrieved text, the app says it has no verified answer.
+Ask questions about annual reports and check every answer on the page it came from. An answer arrives with the quoted text, the page number and a highlighted image of that page. If the quote or the figure cannot be checked against the retrieved text, the app says it has no verified answer.
 
-It also works out growth and ratios from two cited figures, compares companies and understands follow-ups such as "and in 2022?". It accepts PDF, DOCX, HTML and CSV. The backend is FastAPI, the interface is React, embeddings run locally, and the chat model can be any OpenAI-compatible endpoint.
+![Asking for Microsoft's revenue and opening the page with the figure highlighted](docs/screenshots/demo.gif)
 
-![Headline figures from four annual reports](docs/screenshots/start.png)
+On two companies held out from development, the right page is in the top five results for 77% of questions, and 35 of 45 sampled questions are answered correctly, with 3 wrong and 7 refused. [How that was measured](#evaluation).
 
-![An answer next to the page it was read from](docs/screenshots/answer-with-source.png)
+- [What it does](#what-it-does)
+- [Quick start](#quick-start)
+- [How a question is answered](#how-a-question-is-answered)
+- [Evaluation](#evaluation)
+- [Architecture](#architecture)
+- [Configuration](#configuration), [API](#api) and [assistant tools](#use-from-an-assistant)
+- [Limitations](#limitations)
+
+## What it does
+
+- Reads PDF, DOCX, HTML and CSV filings, with OCR for scanned pages.
+- Finds passages with hybrid search (dense vectors and BM25) and ColBERT reranking.
+- Answers simple table lookups without calling a model.
+- Works out growth, ratios and differences from two cited figures.
+- Compares companies, and understands follow-ups such as "and in 2022?".
+- Streams each step while it works, and records latency and token use.
+- Serves the same answers to AI assistants over MCP.
+
+Python and FastAPI, React and TypeScript, local embeddings and reranking on CPU, and any OpenAI-compatible chat endpoint.
+
+![Start screen with example questions and headline figures](docs/screenshots/start.png)
+
+| Comparing two companies | A figure computed from two cited values |
+|---|---|
+| ![Comparison of Apple and Tesla revenue](docs/screenshots/comparison.png) | ![Revenue growth with both source rows](docs/screenshots/calculation.png) |
 
 <details>
-<summary>Comparison, calculation, performance page and mobile view</summary>
+<summary>Source page view, performance page and phone layout</summary>
 
-![Comparison of two companies](docs/screenshots/comparison.png)
-![A growth figure computed from two cited values](docs/screenshots/calculation.png)
+![An answer next to the page it was read from](docs/screenshots/answer-with-source.png)
 ![Performance page](docs/screenshots/performance.png)
 <img src="docs/screenshots/mobile-dark.png" alt="Phone layout in the dark theme" width="300">
 
@@ -185,4 +208,4 @@ cd frontend && npm test && npm run build
 
 ## License
 
-MIT
+[MIT](LICENSE)
