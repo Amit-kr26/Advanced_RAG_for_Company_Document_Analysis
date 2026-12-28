@@ -8,4 +8,4 @@ The free plan has 512 MB of memory, so the demo serves a prebuilt copy of the fo
 | Start command | `HOST=0.0.0.0 PORT=10000 READ_ONLY=true RERANKER=none uv run --no-sync python app.py` |
 | Environment | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_CHAT_MODEL` |
 
-The collection is the `demo-data-v1` release asset. To replace it, build a collection locally, archive `data/corpora` without the `parsed` folders and upload it to a new release.
+The prebuilt index is `demo-collection.tar.gz` on the `demo-data` branch; the build downloads the four reports from their publishers. To replace it, build a collection locally, archive `data/corpora` without the `raw` and `parsed` folders and push it to that branch.
