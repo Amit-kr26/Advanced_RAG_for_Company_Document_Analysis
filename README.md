@@ -65,6 +65,8 @@ The demo collection is the annual reports of Apple, Microsoft, NVIDIA and Tesla 
 
 The image build downloads the OCR and tokenizer files. The embedding, reranking and layout models are downloaded on first use and kept on the data volume.
 
+[`deploy/`](deploy/README.md) has the settings for a read-only demo on a 512 MB server.
+
 To put a demo online, set `READ_ONLY=true` so visitors cannot upload or delete. Compose publishes the API on localhost only; set `API_KEY` or `READ_ONLY` before exposing it.
 
 ## How a question is answered

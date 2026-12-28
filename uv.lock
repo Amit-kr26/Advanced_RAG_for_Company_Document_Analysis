@@ -35,9 +35,9 @@ wheels = [
 name = "advanced-rag-company-doc-analysis"
 version = "3.0.0"
 source = { editable = "." }
+default-groups = ["dev", "parsing"]
 dependencies = [
     { name = "arq" },
-    { name = "docling", extra = ["easyocr"] },
     { name = "faiss-cpu" },
     { name = "fastapi" },
     { name = "fastembed" },
@@ -54,10 +54,6 @@ dependencies = [
     { name = "tabulate" },
     { name = "tenacity" },
     { name = "tiktoken" },
-    { name = "torch", version = "2.16.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
-    { name = "torch", version = "2.16.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
-    { name = "torchvision", version = "0.29.2", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
-    { name = "torchvision", version = "0.29.2+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
@@ -74,11 +70,17 @@ dev = [
     { name = "pytest" },
     { name = "ruff" },
 ]
+parsing = [
+    { name = "docling", extra = ["easyocr"] },
+    { name = "torch", version = "2.16.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
+    { name = "torch", version = "2.16.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
+    { name = "torchvision", version = "0.29.2", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
+    { name = "torchvision", version = "0.29.2+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "arq", specifier = ">=0.28" },
-    { name = "docling", extras = ["easyocr"], specifier = ">=2.159" },
     { name = "faiss-cpu", specifier = ">=1.16" },
     { name = "fastapi", specifier = ">=0.168" },
     { name = "fastembed", specifier = ">=0.10" },
@@ -97,8 +99,6 @@ requires-dist = [
     { name = "tabulate", specifier = ">=0.9" },
     { name = "tenacity", specifier = ">=9.2" },
     { name = "tiktoken", specifier = ">=0.14" },
-    { name = "torch", specifier = ">=2.12", index = "https://download.pytorch.org/whl/cpu" },
-    { name = "torchvision", specifier = ">=0.27", index = "https://download.pytorch.org/whl/cpu" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.58" },
 ]
 provides-extras = ["qdrant", "mcp"]
@@ -107,6 +107,11 @@ provides-extras = ["qdrant", "mcp"]
 dev = [
     { name = "pytest", specifier = ">=8,<10" },
     { name = "ruff", specifier = ">=0.6,<1" },
+]
+parsing = [
+    { name = "docling", extras = ["easyocr"], specifier = ">=2.159" },
+    { name = "torch", specifier = ">=2.12", index = "https://download.pytorch.org/whl/cpu" },
+    { name = "torchvision", specifier = ">=0.27", index = "https://download.pytorch.org/whl/cpu" },
 ]
 
 [[package]]

@@ -17,9 +17,6 @@ dependencies = [
     "openai>=3.0",
     "httpx>=0.28",
     "tenacity>=9.2",
-    "docling[easyocr]>=2.159",
-    "torch>=2.12",
-    "torchvision>=0.27",
     "fastembed>=0.10",
     "faiss-cpu>=1.16",
     "rank-bm25>=0.2.2",
@@ -46,6 +43,12 @@ mcp = [
 ]
 
 [dependency-groups]
+# Parsing uploads needs these; a read-only server can skip them with --no-group parsing.
+parsing = [
+    "docling[easyocr]>=2.159",
+    "torch>=2.12",
+    "torchvision>=0.27",
+]
 dev = [
     "pytest (>=8,<10)",
     "ruff (>=0.6,<1)",
@@ -53,6 +56,9 @@ dev = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src"]
+
+[tool.uv]
+default-groups = ["dev", "parsing"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
