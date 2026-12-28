@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseSse } from "./api";
-import { formatValue, magnitude, stageLabel } from "./format";
+import { formatValue, magnitude, readable, stageLabel } from "./format";
 
 describe("parseSse", () => {
   it("returns complete events and keeps the unfinished tail", () => {
@@ -24,4 +24,8 @@ describe("magnitude", () => {
     expect(magnitude(96995000000)).toBe("97 billion");
     expect(magnitude(161000)).toBe("");
   });
+});
+
+it("readable drops table pipes", () => {
+  expect(readable("| Total net sales | 383,285 |")).toBe("Total net sales   383,285");
 });

@@ -1,4 +1,4 @@
-import { formatValue, magnitude, stageLabel } from "../format";
+import { formatValue, magnitude, readable, stageLabel } from "../format";
 import type { Turn } from "../types";
 import BarChart from "./BarChart";
 import type { Source } from "./SourcePanel";
@@ -14,6 +14,8 @@ export default function AnswerCard({ turn, corpusId, onCite }: { turn: Turn; cor
   const answer = turn.answer!;
   const [tone, verdict] = VERDICTS[answer.status] ?? ["muted", answer.status];
   const companies = answer.comparative?.companies ?? [];
+  // Two figures can come from the same table row; show that row once.
+  const citations = [...new Map(answer.citations.map((c) => [`${c.document_id} ${c.page} ${c.quote}`, c])).values()];
   const bars = companies
     .filter((c) => c.status === "answered" && c.value !== null)
     .map((c) => ({ label: c.company, value: Number(c.value), highlight: c.company === answer.comparative?.winner }));
@@ -55,16 +57,17 @@ export default function AnswerCard({ turn, corpusId, onCite }: { turn: Turn; cor
           </table>
         </div>
       )}
-      {answer.citations.length > 0 && (
+      {citations.length > 0 && (
         <ul className="citations">
-          {answer.citations.map((c, i) => (
+          {citations.map((c, i) => (
             <li key={i}>
               <button
                 disabled={c.page === null}
                 onClick={() => onCite({ corpusId, version: answer.corpus_version, citation: c })}
               >
-                <blockquote>{c.quote}</blockquote>
+                <blockquote><mark>{readable(c.quote)}</mark></blockquote>
                 <span>{c.filename ?? c.document_id}, page {c.page ?? "unknown"}</span>
+                {c.page !== null && <b>Open the page</b>}
               </button>
             </li>
           ))}

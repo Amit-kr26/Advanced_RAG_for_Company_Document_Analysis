@@ -9,6 +9,11 @@ export function formatValue(value: Answer["final_answer"] | string | null | unde
 }
 
 /** "96.9 billion" under a long figure, so it can be read at a glance. */
+/** A quoted table row without its Markdown pipes. */
+export function readable(quote: string): string {
+  return quote.replace(/^[ \t]*\||\|[ \t]*$/gm, "").replace(/[ \t]*\|[ \t]*/g, "   ").trim();
+}
+
 export function magnitude(value: unknown): string {
   if (typeof value !== "number" || Math.abs(value) < 1e6) return "";
   return new Intl.NumberFormat("en-US", { notation: "compact", compactDisplay: "long", maximumFractionDigits: 1 }).format(value);

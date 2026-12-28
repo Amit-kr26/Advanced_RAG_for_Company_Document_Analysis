@@ -98,7 +98,8 @@ export default function Library({ corpora, selected, readOnly, onSelect, onChang
           This is a read-only demo. The filings are public annual reports; run the project yourself to add your own.
         </p>
       ) : (
-        <>
+        <details className="add" open={busy || !corpora.length || undefined}>
+          <summary>Add or remove filings</summary>
           <label
             className={dragging ? "drop dragging" : "drop"}
             onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
@@ -127,7 +128,7 @@ export default function Library({ corpora, selected, readOnly, onSelect, onChang
           )}
           {error && <p className="error" role="alert">{error}</p>}
           {corpus && <button className="danger" disabled={busy} onClick={() => void remove()}>Delete collection</button>}
-        </>
+        </details>
       )}
     </aside>
   );

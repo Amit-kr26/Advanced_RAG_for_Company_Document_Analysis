@@ -27,7 +27,7 @@ function examplesFor(corpus: Corpus): Example[] {
 
 function heading({ documents }: Corpus): string {
   const pages = documents.reduce((total, d) => total + (d.pages ?? 1), 0);
-  return `${documents.length} ${documents.length === 1 ? "document" : "documents"}, ${pages.toLocaleString("en-US")} pages`;
+  return `${documents.length} ${documents.length === 1 ? "document" : "documents"} (${pages.toLocaleString("en-US")} pages)`;
 }
 
 export default function Ask({ corpus, onCite }: { corpus?: Corpus; onCite: (source: Source) => void }) {
@@ -78,12 +78,25 @@ export default function Ask({ corpus, onCite }: { corpus?: Corpus; onCite: (sour
     void run(question.trim(), schema);
   };
 
+  const examples = others.length > 0 && (
+    <section className="examples" aria-label="Example questions">
+      <h3>{turns.length ? "Try another" : "Try one"}</h3>
+      <ul>
+        {others.map((e) => (
+          <li key={e.question}>
+            <button disabled={busy} onClick={() => void run(e.question, "auto")}>{e.question}</button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+
   return (
     <div className="ask">
       {!turns.length && (
         <div className="intro">
-          <h2>{heading(corpus)}</h2>
-          <p>Ask a question in plain words. Every answer links to the page it was read from.</p>
+          <h2>Check every answer against the page it came from</h2>
+          <p>Ask in plain words about {heading(corpus)}.</p>
         </div>
       )}
       <form onSubmit={submit}>
@@ -110,6 +123,7 @@ export default function Ask({ corpus, onCite }: { corpus?: Corpus; onCite: (sour
           <button className="primary" type="submit" disabled={busy || !question.trim()}>Ask</button>
         </div>
       </form>
+      {!turns.length && examples}
 
       {turns.map((turn) => (
         <article key={turn.id} className="turn" aria-live="polite">
@@ -126,19 +140,8 @@ export default function Ask({ corpus, onCite }: { corpus?: Corpus; onCite: (sour
         </article>
       ))}
 
+      {turns.length > 0 && examples}
       {!turns.length && <Overview corpus={corpus} disabled={busy} onAsk={(text) => void run(text, "auto")} />}
-      {others.length > 0 && (
-        <section className="examples" aria-label="Example questions">
-          <h3>Questions to try <span>these use the language model, so they take longer</span></h3>
-          <ul>
-            {others.map((e) => (
-              <li key={e.question}>
-                <button disabled={busy} onClick={() => void run(e.question, "auto")}>{e.question}</button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
     </div>
   );
 }

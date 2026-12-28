@@ -45,14 +45,18 @@ export default function App() {
   const corpus = corpora.find((c) => c.corpus_id === selected);
 
   return (
-    <div className="shell">
-      <header className="topbar">
+    <div className={source ? "shell with-source" : "shell"}>
+      <header className="brand">
         <h1>Company Document Analysis</h1>
         <nav aria-label="Views">
           <button aria-current={view === "ask" ? "page" : undefined} onClick={() => setView("ask")}>Ask</button>
           <button aria-current={view === "metrics" ? "page" : undefined} onClick={() => setView("metrics")}>Performance</button>
         </nav>
+      </header>
+      <Library corpora={corpora} selected={selected} readOnly={readOnly} onSelect={setSelected} onChanged={refresh} />
+      <footer className="foot">
         <a href="https://github.com/Amit-kr26/Advanced_RAG_for_Company_Document_Analysis">Source code</a>
+        <button onClick={toggleTheme}>Switch theme</button>
         {needsKey && (
           <details className="key">
             <summary>API key</summary>
@@ -67,14 +71,12 @@ export default function App() {
             />
           </details>
         )}
-        <button onClick={toggleTheme}>Switch theme</button>
-      </header>
-      {error && <p className="banner" role="alert">{error}</p>}
-      <div className={source ? "layout with-source" : "layout"}>
-        <Library corpora={corpora} selected={selected} readOnly={readOnly} onSelect={setSelected} onChanged={refresh} />
-        <main>{view === "metrics" ? <Dashboard /> : <Ask key={selected} corpus={corpus} onCite={setSource} />}</main>
-        {source && <SourcePanel source={source} onClose={() => setSource(null)} />}
-      </div>
+      </footer>
+      <main>
+        {error && <p className="banner" role="alert">{error}</p>}
+        {view === "metrics" ? <Dashboard /> : <Ask key={selected} corpus={corpus} onCite={setSource} />}
+      </main>
+      {source && <SourcePanel source={source} onClose={() => setSource(null)} />}
     </div>
   );
 }
