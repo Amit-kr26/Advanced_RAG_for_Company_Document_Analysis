@@ -1,138 +1,109 @@
-import os
 import json
-import pickle
-from typing import List, Union
+import logging
+import os
 from pathlib import Path
-from tqdm import tqdm
-from dotenv import load_dotenv
-from openai import OpenAI
-from rank_bm25 import BM25Okapi
-import faiss
+
 import numpy as np
-from tenacity import retry, wait_fixed, stop_after_attempt
+
+from src.contextual import add_context
+from src.llm import LLMClient
+from src.retrieval.index_store import make_index_writer
+
+logger = logging.getLogger(__name__)
 
 
-class BM25Ingestor:
-    def __init__(self):
-        pass
-
-    def create_bm25_index(self, chunks: List[str]) -> BM25Okapi:
-        """Create a BM25 index from a list of text chunks.
-
-        Args:
-            chunks (List[str]): List of text chunks to index.
-
-        Returns:
-            BM25Okapi: The BM25 index for the provided chunks.
-        """
-        tokenized_chunks = [chunk.split() for chunk in chunks]
-        return BM25Okapi(tokenized_chunks)
-    
-    def process_reports(self, all_reports_dir: Path, output_dir: Path):
-        """Process all reports and save individual BM25 indices.
-
-        Args:
-            all_reports_dir (Path): Directory containing the JSON report files.
-            output_dir (Path): Directory where BM25 indices will be saved.
-        """
-        output_dir.mkdir(parents=True, exist_ok=True)
-        all_report_paths = list(all_reports_dir.glob("*.json"))
-        for report_path in tqdm(all_report_paths, desc="Processing reports for BM25"):
-            with open(report_path, 'r', encoding='utf-8') as f:
-                report_data = json.load(f)
-            text_chunks = [chunk['text'] for chunk in report_data['content']['chunks']]
-            bm25_index = self.create_bm25_index(text_chunks)
-            sha1_name = report_data["metainfo"]["sha1_name"]
-            output_file = output_dir / f"{sha1_name}.pkl"
-            with open(output_file, 'wb') as f:
-                pickle.dump(bm25_index, f)
-        print(f"Processed {len(all_report_paths)} reports")
+def safe_document_stem(value):
+    stem = Path(str(value or "")).name
+    stem = Path(stem).stem
+    cleaned = "".join(char if char.isalnum() or char in "-_" else "_" for char in stem).strip("_")
+    return cleaned[:80] or "document"
 
 
 class VectorDBIngestor:
-    def __init__(self):
-        self.llm = self._set_up_llm()
+    def __init__(self, settings, llm_client=None, index_writer=None):
+        self.settings = settings
+        self.llm = llm_client if llm_client is not None else LLMClient(settings)
+        self.index_writer = index_writer
 
-    def _set_up_llm(self):
-        """Sets up the OpenAI client with API key and configuration.
+    def _embed_chunks(self, chunks, document_meta):
+        embed_texts = []
+        for chunk in chunks:
+            prefix_parts = []
+            if document_meta.get("company"):
+                prefix_parts.append(str(document_meta["company"]))
+            if document_meta.get("year"):
+                prefix_parts.append(f"FY{document_meta['year']}")
+            if chunk.get("context_prefix"):
+                prefix_parts.append(str(chunk["context_prefix"]))
+            prefix = " | ".join(prefix_parts)
+            body = chunk.get("embed_text") or chunk["text"]
+            if chunk.get("context"):
+                body = f"{chunk['context']}\n{body}"
+            embed_texts.append(f"{prefix}\n{body}" if prefix else body)
+        return self.llm.embed_texts(embed_texts)
 
-        Returns:
-            OpenAI: Configured OpenAI client instance.
-        """
-        load_dotenv()
-        llm = OpenAI(
-            api_key=os.getenv("OPENAI_API_KEY"),
-            timeout=None,
-            max_retries=2
-        )
-        return llm
-
-    @retry(wait=wait_fixed(20), stop=stop_after_attempt(2))
-    def _get_embeddings(self, text: Union[str, List[str]], model: str = "text-embedding-3-large") -> List[float]:
-        """Generates embeddings for text using the OpenAI API with retry logic.
-
-        Args:
-            text (Union[str, List[str]]): Single text string or list of texts to embed.
-            model (str): The embedding model to use. Defaults to 'text-embedding-3-large'.
-
-        Returns:
-            List[float]: List of embedding vectors for the input text.
-        """
-        if isinstance(text, str) and not text.strip():
-            raise ValueError("Input text cannot be an empty string.")
-        if isinstance(text, list):
-            text_chunks = [text[i:i + 1024] for i in range(0, len(text), 1024)]
-        else:
-            text_chunks = [text]
-        embeddings = []
-        for chunk in text_chunks:
-            response = self.llm.embeddings.create(input=chunk, model=model)
-            embeddings.extend([embedding.embedding for embedding in response.data])
-        return embeddings
-
-    def _create_vector_db(self, embeddings: List[float]):
-        """Creates a FAISS vector database from embeddings.
-
-        Args:
-            embeddings (List[float]): List of embedding vectors.
-
-        Returns:
-            faiss.IndexFlatIP: FAISS index for cosine distance search.
-        """
-        embeddings_array = np.array(embeddings, dtype=np.float32)
-        dimension = len(embeddings[0])
-        index = faiss.IndexFlatIP(dimension)
-        index.add(embeddings_array)
-        return index
-    
-    def _process_report(self, report: dict):
-        """Processes a single report to create a FAISS index from its text chunks.
-
-        Args:
-            report (dict): The report data containing text chunks.
-
-        Returns:
-            faiss.IndexFlatIP: FAISS index for the report's embeddings.
-        """
-        text_chunks = [chunk['text'] for chunk in report['content']['chunks']]
-        embeddings = self._get_embeddings(text_chunks)
-        index = self._create_vector_db(embeddings)
-        return index
-
-    def process_reports(self, all_reports_dir: Path, output_dir: Path):
-        """Processes all reports and saves FAISS indices for each.
-
-        Args:
-            all_reports_dir (Path): Directory containing the JSON report files.
-            output_dir (Path): Directory where FAISS indices will be saved.
-        """
-        all_report_paths = list(all_reports_dir.glob("*.json"))
-        output_dir.mkdir(parents=True, exist_ok=True)
-        for report_path in tqdm(all_report_paths, desc="Processing reports"):
-            with open(report_path, 'r', encoding='utf-8') as file:
-                report_data = json.load(file)
-            index = self._process_report(report_data)
-            sha1_name = report_data["metainfo"]["sha1_name"]
-            faiss_file_path = output_dir / f"{sha1_name}.faiss"
-            faiss.write_index(index, str(faiss_file_path))
-        print(f"Processed {len(all_report_paths)} reports")
+    def process_reports(self, chunked_dir, vector_dir, documents):
+        chunked_dir = Path(chunked_dir)
+        vector_dir = Path(vector_dir)
+        if not chunked_dir.exists():
+            raise ValueError(f"Chunked reports directory does not exist: {chunked_dir}")
+        documents_by_id = {}
+        for document in documents:
+            documents_by_id[document["document_id"]] = document
+        report_paths = sorted(chunked_dir.glob("*.json"))
+        if not report_paths:
+            raise ValueError(f"No chunked reports found in {chunked_dir}")
+        vector_dir.mkdir(parents=True, exist_ok=True)
+        written = []
+        for report_path in report_paths:
+            document_id = report_path.stem
+            document_meta = documents_by_id.get(document_id)
+            if document_meta is None:
+                raise ValueError(f"No document metadata for chunked report {report_path.name}")
+            with open(report_path, encoding="utf-8") as handle:
+                report_data = json.load(handle)
+            content = report_data.get("content") or {}
+            chunks = content.get("chunks") or []
+            if not chunks:
+                logger.warning("Skipping report %s with no chunks", report_path.name)
+                continue
+            for chunk in chunks:
+                if not isinstance(chunk, dict) or not isinstance(chunk.get("text"), str) or not chunk["text"].strip():
+                    raise ValueError(f"Report {report_path.name} contains an empty or malformed chunk")
+                if not chunk.get("id"):
+                    raise ValueError(f"Report {report_path.name} contains a chunk without an id")
+            chunk_ids = [chunk["id"] for chunk in chunks]
+            if len(set(chunk_ids)) != len(chunk_ids):
+                raise ValueError(f"Report {report_path.name} contains duplicate chunk ids")
+            if self.settings.contextual_retrieval:
+                add_context(self.llm, chunks, document_meta.get("filename") or document_id)
+                tmp_report = report_path.with_name(f".{report_path.name}.tmp")
+                tmp_report.write_text(json.dumps(report_data, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp_report, report_path)
+            embeddings = self._embed_chunks(chunks, document_meta)
+            if len(embeddings) != len(chunks):
+                raise RuntimeError("Embedding count does not match chunk count for " + report_path.name)
+            array = np.array(embeddings, dtype=np.float32)
+            if array.ndim != 2 or array.shape[0] != len(chunks):
+                raise RuntimeError("Embeddings must be a 2D array aligned with chunks for " + report_path.name)
+            if not np.isfinite(array).all():
+                raise RuntimeError("Embeddings contain non-finite values for " + report_path.name)
+            if (np.linalg.norm(array, axis=1) <= 0).any():
+                raise RuntimeError("Embeddings contain zero vectors for " + report_path.name)
+            ids_manifest = {
+                "document_id": document_id,
+                "chunk_ids": chunk_ids,
+                "embedding_model": self.settings.embedding_model,
+                "embedding_dimensions": int(array.shape[1]),
+                "chunk_count": len(chunks),
+            }
+            ids_tmp = vector_dir / f".{document_id}.ids.json.tmp"
+            ids_final = vector_dir / f"{document_id}.ids.json"
+            with open(ids_tmp, "w", encoding="utf-8") as handle:
+                json.dump(ids_manifest, handle, indent=2, ensure_ascii=False)
+            os.replace(ids_tmp, ids_final)
+            writer = self.index_writer if self.index_writer is not None else make_index_writer(self.settings, vector_dir)
+            writer.write(document_id, array, chunk_ids)
+            written.append(document_id)
+            logger.info("Indexed %s with %d chunks", report_path.name, len(chunks))
+        return written

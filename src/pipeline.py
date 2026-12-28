@@ -1,140 +1,162 @@
-from dataclasses import dataclass
-from pathlib import Path
+import json
 import logging
-import pandas as pd
-from src.pdf_parsing import PDFParser
-from src.parsed_reports_merging import PageTextPreparation
-from src.text_splitter import TextSplitter
-from src.ingestion import VectorDBIngestor
+import re
+import shutil
+from pathlib import Path
 
-logging.basicConfig(level=logging.DEBUG, format='%(asctime)s - %(levelname)s - %(message)s')
+from src.facts import build_facts
+from src.ingestion import VectorDBIngestor
+from src.parsed_reports_merging import PageTextPreparation
+from src.parsing.csv_tables import CsvTableParser
+from src.parsing.docling_generic import DoclingParser
+from src.pdf_parsing import _file_sha256
+from src.retrieval.index_store import make_index_store
+from src.text_splitter import TextSplitter
+
 logger = logging.getLogger(__name__)
 
-@dataclass
-class PipelineConfig:
-    def __init__(self, root_path: Path, pdf_reports_dir_name: str = "uploaded_pdfs"):
-        """Initialize pipeline configuration with directory paths.
+YEAR_PATTERN = re.compile(r"\b((?:19|20)\d{2})\b")
+HEX12_PATTERN = re.compile(r"^[0-9a-f]{12}$")
 
-        Args:
-            root_path (Path): Root directory for pipeline operations.
-            pdf_reports_dir_name (str): Directory name for PDF reports. Defaults to "uploaded_pdfs".
-        """
-        logger.debug("Initializing PipelineConfig with root_path=%s", root_path)
-        self.root_path = root_path
-        self.pdf_reports_dir = root_path / pdf_reports_dir_name
-        self.parsed_reports_path = root_path / "parsed_reports"
-        self.merged_reports_path = root_path / "merged_reports"
-        self.documents_dir = root_path / "chunked_reports"
-        self.vector_db_dir = root_path / "vector_dbs"
-        logger.debug("PipelineConfig initialized: %s", self.__dict__)
 
-@dataclass
-class RunConfig:
-    chunk_size: int = 1000
-    max_workers: int = 10
+def derive_company_year(filename):
+    stem = Path(filename).stem.replace("_", " ")
+    stem = re.sub(r"-[0-9a-f]{12}(?:-[0-9a-f]{12})?\s*$", "", stem)
+    fy_matches = re.findall(r"(?i)\bfy[-\s]*((?:19|20)\d{2})\b", stem)
+    plain_matches = YEAR_PATTERN.findall(stem)
+    candidates = [int(value) for value in fy_matches + plain_matches]
+    year = candidates[-1] if candidates else None
+    company = re.sub(r"(?i)\bfy[-\s]*(?:19|20)\d{2}\b", " ", stem)
+    company = YEAR_PATTERN.sub("", company)
+    company = re.sub(r"[^A-Za-z0-9 ]+", " ", company)
+    words = [word for word in company.split() if word.lower() != "fy" and not HEX12_PATTERN.match(word.lower())]
+    company = " ".join(words).strip(" _-")
+    return company or None, year
+
+
+def display_filename(filename):
+    return re.sub(r"(?:-[0-9a-f]{12}){1,2}(\.(?:pdf|csv|docx|html?))$", r"\1", str(filename), flags=re.IGNORECASE)
+
+
+DOCLING_EXTENSIONS = (".pdf", ".docx", ".html", ".htm")
+CSV_EXTENSIONS = (".csv",)
+
 
 class Pipeline:
-    def __init__(self, root_path: Path, run_config: RunConfig = RunConfig()):
-        """Initialize the pipeline with root path and run configuration.
+    def __init__(self, settings, llm_client=None):
+        self.settings = settings
+        self.llm_client = llm_client
 
-        Args:
-            root_path (Path): Root directory for pipeline operations.
-            run_config (RunConfig): Configuration for pipeline execution. Defaults to RunConfig().
-        """
-        logger.debug("Initializing Pipeline with root_path=%s, run_config=%s", root_path, run_config.__dict__)
-        self.run_config = run_config
-        self.paths = PipelineConfig(root_path)
-        logger.debug("Pipeline initialized successfully")
+    @staticmethod
+    def _source_files(raw_dir):
+        return sorted(path for path in Path(raw_dir).iterdir() if path.is_file())
 
-    def parse_pdf_reports(self, parallel: bool = True, chunk_size: int = 2, max_workers: int = 10):
-        """Parse PDFs from pdf_reports_dir into parsed_reports_path.
+    @staticmethod
+    def _json_files(directory):
+        return sorted(Path(directory).glob("*.json"))
 
-        Args:
-            parallel (bool): Whether to parse PDFs in parallel. Defaults to True.
-            chunk_size (int): Number of PDFs per chunk for parallel processing. Defaults to 2.
-            max_workers (int): Maximum number of parallel workers. Defaults to 10.
-        """
-        logger.debug("Starting PDF parsing with parallel=%s", parallel)
-        pdf_parser = PDFParser(output_dir=self.paths.parsed_reports_path)
-        try:
-            if parallel:
-                input_doc_paths = list(self.paths.pdf_reports_dir.glob("*.pdf"))
-                pdf_parser.parse_and_export_parallel(
-                    input_doc_paths=input_doc_paths,
-                    optimal_workers=max_workers,
-                    chunk_size=chunk_size
-                )
-            else:
-                pdf_parser.parse_and_export(doc_dir=self.paths.pdf_reports_dir)
-            logger.debug("PDF parsing completed")
-            print(f"PDF reports parsed and saved to {self.paths.parsed_reports_path}")
-        except Exception as e:
-            logger.exception("Error during PDF parsing: %s", str(e))
-            raise
-
-    def merge_reports(self):
-        """Merge parsed reports into a simpler structure."""
-        logger.debug("Starting report merging")
-        ptp = PageTextPreparation()
-        try:
-            ptp.process_reports(
-                reports_dir=self.paths.parsed_reports_path,
-                output_dir=self.paths.merged_reports_path
+    def build(self, version_dir, progress=None, parsed_from=None):
+        def report(stage):
+            if progress is not None:
+                progress(stage)
+        version_dir = Path(version_dir)
+        raw_dir = version_dir / "raw"
+        parsed_dir = version_dir / "parsed"
+        merged_dir = version_dir / "merged"
+        chunked_dir = version_dir / "chunked"
+        vector_dir = version_dir / "vector_dbs"
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        source_files = self._source_files(raw_dir)
+        if not source_files:
+            raise ValueError(f"No files found in {raw_dir}")
+        seen_hashes = {}
+        unique_files = []
+        for source_file in source_files:
+            digest = _file_sha256(source_file)
+            if digest in seen_hashes:
+                logger.warning("Skipping duplicate file %s (identical to %s)", source_file.name, seen_hashes[digest])
+                continue
+            seen_hashes[digest] = source_file.name
+            unique_files.append(source_file)
+        source_files = unique_files
+        docling_files = [path for path in source_files if path.suffix.lower() in DOCLING_EXTENSIONS]
+        csv_files = [path for path in source_files if path.suffix.lower() in CSV_EXTENSIONS]
+        unsupported = [path.name for path in source_files if path not in docling_files and path not in csv_files]
+        if unsupported:
+            raise ValueError(f"Unsupported file types: {unsupported}")
+        for directory in (parsed_dir, merged_dir, chunked_dir, vector_dir):
+            if directory.exists():
+                shutil.rmtree(directory)
+            directory.mkdir(parents=True, exist_ok=True)
+        report("parsing")
+        logger.info("Parsing %d documents (%d docling, %d csv)", len(source_files), len(docling_files), len(csv_files))
+        if parsed_from is not None:
+            shutil.copytree(parsed_from, parsed_dir, dirs_exist_ok=True)
+            docling_files, csv_files = [], []
+        if docling_files:
+            DoclingParser(workers=self.settings.parse_workers, batch_size=self.settings.parse_batch_size).parse(docling_files, parsed_dir)
+        if csv_files:
+            CsvTableParser().parse(csv_files, parsed_dir)
+        parsed_files = self._json_files(parsed_dir)
+        if len(parsed_files) != len(source_files):
+            raise RuntimeError(f"Parsed {len(parsed_files)} of {len(source_files)} files")
+        report("merging")
+        logger.info("Merging %d parsed reports", len(parsed_files))
+        PageTextPreparation().process_reports(reports_dir=parsed_dir, output_dir=merged_dir)
+        merged_files = self._json_files(merged_dir)
+        if len(merged_files) != len(parsed_files):
+            raise RuntimeError(f"Merged {len(merged_files)} of {len(parsed_files)} parsed reports")
+        report("chunking")
+        logger.info("Chunking %d merged reports", len(merged_files))
+        splitter = TextSplitter(
+            chunk_size=self.settings.chunk_size_tokens,
+            chunk_overlap=self.settings.chunk_overlap_tokens,
+            encoding_name=self.settings.tokenizer_encoding,
+        )
+        splitter.split_all_reports(merged_dir, chunked_dir)
+        chunked_files = self._json_files(chunked_dir)
+        if len(chunked_files) != len(merged_files):
+            raise RuntimeError(f"Chunked {len(chunked_files)} of {len(merged_files)} merged reports")
+        documents = []
+        for chunked_file in chunked_files:
+            with open(chunked_file, encoding="utf-8") as handle:
+                report_data = json.load(handle)
+            metainfo = report_data.get("metainfo") or {}
+            filename = display_filename(metainfo.get("source_filename") or chunked_file.name)
+            company, year = derive_company_year(filename)
+            documents.append(
+                {
+                    "document_id": chunked_file.stem,
+                    "filename": filename,
+                    "sha256": metainfo.get("sha256", ""),
+                    "company": company,
+                    "year": year,
+                    "pages": metainfo.get("pages_amount"),
+                }
             )
-            logger.debug("Report merging completed")
-            print(f"Reports saved to {self.paths.merged_reports_path}")
-        except Exception as e:
-            logger.exception("Error during report merging: %s", str(e))
-            raise
-
-    def chunk_reports(self):
-        """Split merged reports into smaller chunks."""
-        logger.debug("Starting report chunking")
-        text_splitter = TextSplitter()
+        facts_path = version_dir / "facts.db"
+        build_facts(parsed_dir, documents, facts_path, merged_dir=merged_dir)
+        report("embedding")
+        logger.info("Embedding %d chunked reports", len(documents))
+        written = VectorDBIngestor(self.settings, llm_client=self.llm_client).process_reports(chunked_dir, vector_dir, documents)
+        indexed_ids = set(written)
+        indexed_documents = [doc for doc in documents if doc["document_id"] in indexed_ids]
+        if not indexed_documents:
+            raise RuntimeError("No documents could be indexed (all reports produced no chunks)")
+        if len(indexed_documents) != len(documents):
+            skipped = [doc["filename"] for doc in documents if doc["document_id"] not in indexed_ids]
+            logger.warning("Skipped %d document(s) with no chunks: %s", len(skipped), skipped)
+        index_store = make_index_store(self.settings, vector_dir)
         try:
-            text_splitter.split_all_reports(
-                self.paths.merged_reports_path,
-                self.paths.documents_dir
-            )
-            logger.debug("Report chunking completed")
-            print(f"Chunked reports saved to {self.paths.documents_dir}")
-        except Exception as e:
-            logger.exception("Error during report chunking: %s", str(e))
-            raise
-
-    def create_vector_dbs(self):
-        """Create vector databases from chunked reports."""
-        logger.debug("Starting vector database creation")
-        vdb_ingestor = VectorDBIngestor()
-        try:
-            vdb_ingestor.process_reports(self.paths.documents_dir, self.paths.vector_db_dir)
-            logger.debug("Vector database creation completed")
-            print(f"Vector databases created in {self.paths.vector_db_dir}")
-        except Exception as e:
-            logger.exception("Error during vector database creation: %s", str(e))
-            raise
-
-    def process_uploaded_pdfs(self, parallel: bool = True, chunk_size: int = 2, max_workers: int = 10):
-        """Run the full pipeline for uploaded PDFs.
-
-        Args:
-            parallel (bool): Whether to parse PDFs in parallel. Defaults to True.
-            chunk_size (int): Number of PDFs per chunk for parallel processing. Defaults to 2.
-            max_workers (int): Maximum number of parallel workers. Defaults to 10.
-        """
-        logger.debug("Starting full pipeline for uploaded PDFs")
-        try:
-            print("Starting PDF processing pipeline...")
-            print("Step 1: Parsing PDFs...")
-            self.parse_pdf_reports(parallel=parallel, chunk_size=chunk_size, max_workers=max_workers)
-            print("Step 2: Merging reports...")
-            self.merge_reports()
-            print("Step 3: Chunking reports...")
-            self.chunk_reports()
-            print("Step 4: Creating vector databases...")
-            self.create_vector_dbs()
-            logger.debug("Full pipeline completed")
-            print("PDF processing pipeline completed successfully!")
-        except Exception as e:
-            logger.exception("Error in process_uploaded_pdfs: %s", str(e))
-            raise
+            for document in indexed_documents:
+                stored = index_store.open(document["document_id"])
+                if stored.count != stored.chunk_count:
+                    raise RuntimeError(f"Index/chunk count mismatch for document {document['document_id']}")
+        finally:
+            close = getattr(index_store, "close", None)
+            if close is not None:
+                close()
+        ids_count = len(list(vector_dir.glob("*.ids.json")))
+        if ids_count != len(indexed_documents):
+            raise RuntimeError("Vector ingestion output does not match indexed document count")
+        return indexed_documents

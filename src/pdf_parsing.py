@@ -1,240 +1,194 @@
-import os
-import time
-import logging
-import re
+import hashlib
 import json
-from tabulate import tabulate
+import logging
+import os
+import re
+import time
+import uuid
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable, List
-from docling.backend.docling_parse_v2_backend import DoclingParseV2DocumentBackend
-from docling.datamodel.base_models import ConversionStatus
-from docling.datamodel.document import ConversionResult
+
+from tabulate import tabulate
 
 _log = logging.getLogger(__name__)
 
-def _process_chunk(pdf_paths, pdf_backend, output_dir, num_threads, metadata_lookup, debug_data_path):
-    """Helper function to process a chunk of PDFs in a separate process.
+_CONVERTERS = {}
 
-    Args:
-        pdf_paths (List[Path]): List of PDF file paths to process.
-        pdf_backend: The backend class for PDF parsing.
-        output_dir (Path): Directory to save processed JSON files.
-        num_threads (int): Number of threads for parsing, if specified.
-        metadata_lookup (dict): Dictionary mapping SHA1 to metadata.
-        debug_data_path (Path): Path for saving debug data, if enabled.
 
-    Returns:
-        str: Message indicating the number of PDFs processed.
-    """
-    parser = PDFParser(
-        pdf_backend=pdf_backend,
-        output_dir=output_dir,
-        num_threads=num_threads,
-        csv_metadata_path=None
-    )
-    parser.metadata_lookup = metadata_lookup
-    parser.debug_data_path = debug_data_path
-    parser.parse_and_export(pdf_paths)
-    return f"Processed {len(pdf_paths)} PDFs."
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _safe_stem(value):
+    stem = Path(str(value or "")).name
+    stem = Path(stem).stem
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", stem).strip("_")
+    return cleaned[:60] or "document"
+
+
+def _process_chunk(pdf_paths, pdf_backend, output_dir):
+    parser = PDFParser(pdf_backend=pdf_backend, output_dir=output_dir)
+    success_count, _failure_count = parser.parse_and_export(pdf_paths)
+    return success_count
+
 
 class PDFParser:
     def __init__(
         self,
-        pdf_backend=DoclingParseV2DocumentBackend,
+        pdf_backend=None,
         output_dir: Path = Path("./parsed_pdfs"),
-        num_threads: int = None,
-        csv_metadata_path: Path = None,
     ):
-        """Initialize the PDF parser with backend and configuration.
-
-        Args:
-            pdf_backend: The backend class for PDF parsing. Defaults to DoclingParseV2DocumentBackend.
-            output_dir (Path): Directory to save processed JSON files. Defaults to ./parsed_pdfs.
-            num_threads (int, optional): Number of threads for parsing. Defaults to None.
-            csv_metadata_path (Path, optional): Path to CSV file with metadata. Defaults to None.
-        """
         self.pdf_backend = pdf_backend
-        self.output_dir = output_dir
-        self.doc_converter = self._create_document_converter()
-        self.num_threads = num_threads
-        self.metadata_lookup = {}
-        self.debug_data_path = None
-        if csv_metadata_path is not None:
-            self.metadata_lookup = self._parse_csv_metadata(csv_metadata_path)
-        if self.num_threads is not None:
-            os.environ["OMP_NUM_THREADS"] = str(self.num_threads)
+        self.output_dir = Path(output_dir)
+        self.doc_converter = None
 
-    @staticmethod
-    def _parse_csv_metadata(csv_path: Path) -> dict:
-        """Parse CSV file and create a lookup dictionary with sha1 as key.
-
-        Args:
-            csv_path (Path): Path to the CSV metadata file.
-
-        Returns:
-            dict: Dictionary mapping SHA1 hashes to metadata (e.g., company_name).
-        """
-        import csv
-        metadata_lookup = {}
-        if not csv_path.exists():
-            _log.debug("CSV metadata file %s not found, returning empty metadata", csv_path)
-            return {}
-        try:
-            with open(csv_path, 'r', encoding='utf-8') as csvfile:
-                reader = csv.DictReader(csvfile)
-                for row in reader:
-                    company_name = row.get('company_name', row.get('name', '')).strip('"')
-                    metadata_lookup[row['sha1']] = {
-                        'company_name': company_name
-                    }
-            return metadata_lookup
-        except Exception as e:
-            _log.exception("Error parsing CSV metadata: %s", str(e))
-            return {}
-
-    def _create_document_converter(self) -> "DocumentConverter":
-        """Creates and returns a DocumentConverter with default pipeline options.
-
-        Returns:
-            DocumentConverter: Configured converter for PDF processing.
-        """
-        from docling.document_converter import DocumentConverter, FormatOption
-        from docling.datamodel.pipeline_options import PdfPipelineOptions, TableFormerMode, EasyOcrOptions
+    def _create_document_converter(self):
         from docling.datamodel.base_models import InputFormat
-        from docling.pipeline.standard_pdf_pipeline import StandardPdfPipeline
-        pipeline_options = PdfPipelineOptions()
-        pipeline_options.do_ocr = True
-        ocr_options = EasyOcrOptions(lang=['en'], force_full_page_ocr=False)
-        pipeline_options.ocr_options = ocr_options
-        pipeline_options.do_table_structure = True
-        pipeline_options.table_structure_options.do_cell_matching = True
-        pipeline_options.table_structure_options.mode = TableFormerMode.ACCURATE
-        format_options = {
-            InputFormat.PDF: FormatOption(
-                pipeline_cls=StandardPdfPipeline,
-                pipeline_options=pipeline_options,
-                backend=self.pdf_backend
-            )
-        }
-        return DocumentConverter(format_options=format_options)
+        from docling.datamodel.pipeline_options import (
+            EasyOcrOptions,
+            PdfPipelineOptions,
+            TableFormerMode,
+        )
+        from docling.document_converter import DocumentConverter, PdfFormatOption
 
-    def convert_documents(self, input_doc_paths: List[Path]) -> Iterable[ConversionResult]:
-        """Convert PDF documents into structured data.
+        options = PdfPipelineOptions(do_ocr=True, do_table_structure=True)
+        options.ocr_options = EasyOcrOptions(lang=["en"], force_full_page_ocr=False)
+        options.table_structure_options.do_cell_matching = True
+        options.table_structure_options.mode = TableFormerMode.ACCURATE
+        format_option = PdfFormatOption(pipeline_options=options)
+        if self.pdf_backend is not None:
+            format_option.backend = self.pdf_backend
+        cache_key = f"{os.getpid()}:{self.pdf_backend}"
+        if cache_key not in _CONVERTERS:
+            _CONVERTERS[cache_key] = DocumentConverter(format_options={InputFormat.PDF: format_option})
+        return _CONVERTERS[cache_key]
 
-        Args:
-            input_doc_paths (List[Path]): List of PDF file paths to convert.
-
-        Returns:
-            Iterable[ConversionResult]: Iterator of conversion results for each document.
-        """
+    def convert_documents(self, input_doc_paths: list[Path]) -> Iterable:
+        if self.doc_converter is None:
+            self.doc_converter = self._create_document_converter()
         conv_results = self.doc_converter.convert_all(source=input_doc_paths)
         return conv_results
     
-    def process_documents(self, conv_results: Iterable[ConversionResult]):
-        """Process conversion results and save successful ones as JSON files.
-
-        Args:
-            conv_results (Iterable[ConversionResult]): Iterator of conversion results.
-
-        Returns:
-            Tuple[int, int]: Number of successful and failed conversions.
-        """
+    def process_documents(self, conv_results: Iterable):
+        from docling.datamodel.base_models import ConversionStatus
         if self.output_dir is not None:
             self.output_dir.mkdir(parents=True, exist_ok=True)
         success_count = 0
         failure_count = 0
+        accepted = {ConversionStatus.SUCCESS}
+        partial = getattr(ConversionStatus, "PARTIAL_SUCCESS", None)
+        if partial is not None:
+            accepted.add(partial)
         for conv_res in conv_results:
-            if conv_res.status == ConversionStatus.SUCCESS:
-                success_count += 1
-                processor = JsonReportProcessor(metadata_lookup=self.metadata_lookup, debug_data_path=self.debug_data_path)
-                data = conv_res.document.export_to_dict()
-                normalized_data = self._normalize_page_sequence(data)
-                processed_report = processor.assemble_report(conv_res, normalized_data)
-                doc_filename = conv_res.input.file.stem
-                if self.output_dir is not None:
-                    with (self.output_dir / f"{doc_filename}.json").open("w", encoding="utf-8") as fp:
-                        json.dump(processed_report, fp, indent=2, ensure_ascii=False)
-            else:
+            source_path = Path("document")
+            try:
+                raw_file = getattr(conv_res.input, "file", "")
+                if isinstance(raw_file, (str, os.PathLike)):
+                    source_path = Path(str(raw_file))
+                else:
+                    source_path = Path(str(getattr(raw_file, "name", "") or getattr(raw_file, "stem", "doc") or "doc"))
+                if conv_res.status in accepted and conv_res.document is not None:
+                    digest = _file_sha256(source_path) if source_path.exists() else hashlib.sha256(source_path.name.encode("utf-8")).hexdigest()
+                    base_stem = re.sub(r"-[0-9a-f]{12}$", "", _safe_stem(source_path.stem), flags=re.IGNORECASE)
+                    document_id = f"{base_stem}-{digest[:12]}"
+                    processor = JsonReportProcessor()
+                    data = conv_res.document.export_to_dict()
+                    normalized_data = self._normalize_page_sequence(data)
+                    processed_report = processor.assemble_report(
+                        conv_res,
+                        normalized_data,
+                        document_id=document_id,
+                        source_filename=source_path.name,
+                        sha256=digest,
+                    )
+                    if self.output_dir is not None:
+                        tmp_path = self.output_dir / f".{document_id}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+                        final_path = self.output_dir / f"{document_id}.json"
+                        with tmp_path.open("w", encoding="utf-8") as fp:
+                            json.dump(processed_report, fp, indent=2, ensure_ascii=False)
+                        os.replace(tmp_path, final_path)
+                    success_count += 1
+                else:
+                    failure_count += 1
+                    _log.info("Document %s failed to convert with status %s", source_path.name, conv_res.status)
+            except Exception as e:
                 failure_count += 1
-                _log.info(f"Document {conv_res.input.file} failed to convert.")
+                _log.exception("Error processing document %s: %s", source_path.name, e)
         _log.info(f"Processed {success_count + failure_count} docs, of which {failure_count} failed")
         return success_count, failure_count
 
     def _normalize_page_sequence(self, data: dict) -> dict:
-        """Ensure that page numbers in content are sequential by filling gaps with empty pages.
-
-        Args:
-            data (dict): Raw document data dictionary.
-
-        Returns:
-            dict: Normalized data with sequential pages.
-        """
-        if 'content' not in data:
+        if 'content' not in data or not data['content']:
             return data
         normalized_data = data.copy()
-        existing_pages = {page['page'] for page in data['content']}
+        existing_pages = {page.get('page') for page in data['content'] if isinstance(page, dict) and isinstance(page.get('page'), int)}
+        if not existing_pages:
+            normalized_data['content'] = []
+            return normalized_data
         max_page = max(existing_pages)
-        empty_page_template = {
-            "content": [],
-            "page_dimensions": {}
-        }
+        if max_page > 100000:
+            _log.warning("Page number %s is implausibly large; leaving content unnormalized", max_page)
+            return data
+        by_page = {}
+        for entry in data['content']:
+            if isinstance(entry, dict) and isinstance(entry.get('page'), int) and entry['page'] not in by_page:
+                by_page[entry['page']] = entry
         new_content = []
         for page_num in range(1, max_page + 1):
-            page_content = next(
-                (page for page in data['content'] if page['page'] == page_num),
-                {"page": page_num, **empty_page_template}
-            )
-            new_content.append(page_content)
+            new_content.append(by_page.get(page_num, {"page": page_num, "content": [], "page_dimensions": {}}))
         normalized_data['content'] = new_content
         return normalized_data
 
-    def parse_and_export(self, input_doc_paths: List[Path] = None, doc_dir: Path = None):
-        """Parse and export PDFs sequentially, saving results as JSON files.
-
-        Args:
-            input_doc_paths (List[Path], optional): List of PDF file paths. Defaults to None.
-            doc_dir (Path, optional): Directory containing PDF files. Defaults to None.
-        """
+    def parse_and_export(self, input_doc_paths: list[Path] = None, doc_dir: Path = None):
         start_time = time.time()
         if input_doc_paths is None and doc_dir is not None:
-            input_doc_paths = list(doc_dir.glob("*.pdf"))
+            input_doc_paths = sorted(p for p in Path(doc_dir).iterdir() if p.is_file() and p.suffix.lower() == ".pdf")
+        if not input_doc_paths:
+            input_doc_paths = []
         total_docs = len(input_doc_paths)
+        if total_docs == 0:
+            raise ValueError("No documents to process")
         _log.info(f"Starting to process {total_docs} documents")
         conv_results = self.convert_documents(input_doc_paths)
         success_count, failure_count = self.process_documents(conv_results=conv_results)
         elapsed_time = time.time() - start_time
+        if success_count + failure_count != total_docs:
+            raise RuntimeError(f"Conversion returned {success_count + failure_count} of {total_docs} documents.")
         if failure_count > 0:
             error_message = f"Failed converting {failure_count} out of {total_docs} documents."
-            failed_docs = "Paths of failed docs:\n" + '\n'.join(str(path) for path in input_doc_paths)
             _log.error(error_message)
-            _log.error(failed_docs)
             raise RuntimeError(error_message)
         _log.info(f"{'#'*50}\nCompleted in {elapsed_time:.2f} seconds. Successfully converted {success_count}/{total_docs} documents.\n{'#'*50}")
+        return success_count, failure_count
 
     def parse_and_export_parallel(
         self,
-        input_doc_paths: List[Path] = None,
+        input_doc_paths: list[Path] = None,
         doc_dir: Path = None,
         optimal_workers: int = 10,
         chunk_size: int = None
     ):
-        """Parse PDF files in parallel using multiple processes.
-
-        Args:
-            input_doc_paths (List[Path], optional): List of PDF file paths. Defaults to None.
-            doc_dir (Path, optional): Directory containing PDF files. Defaults to None.
-            optimal_workers (int): Number of worker processes to use. Defaults to 10.
-            chunk_size (int, optional): Number of PDFs per chunk. Defaults to None.
-        """
         import multiprocessing
         from concurrent.futures import ProcessPoolExecutor, as_completed
         if input_doc_paths is None and doc_dir is not None:
-            input_doc_paths = list(doc_dir.glob("*.pdf"))
+            input_doc_paths = sorted(p for p in Path(doc_dir).iterdir() if p.is_file() and p.suffix.lower() == ".pdf")
+        if not input_doc_paths:
+            input_doc_paths = []
         total_pdfs = len(input_doc_paths)
+        if total_pdfs == 0:
+            raise ValueError("No documents to process in parallel")
+        if chunk_size is not None and int(chunk_size) < 1:
+            raise ValueError("chunk_size must be >= 1")
         _log.info(f"Starting parallel processing of {total_pdfs} documents")
         cpu_count = multiprocessing.cpu_count()
         if optimal_workers is None:
             optimal_workers = min(cpu_count, total_pdfs)
+        else:
+            optimal_workers = max(1, min(int(optimal_workers), cpu_count, total_pdfs))
         if chunk_size is None:
             chunk_size = max(1, total_pdfs // optimal_workers)
         chunks = [
@@ -250,17 +204,13 @@ class PDFParser:
                     chunk,
                     self.pdf_backend,
                     self.output_dir,
-                    self.num_threads,
-                    self.metadata_lookup,
-                    self.debug_data_path
                 )
                 for chunk in chunks
             ]
             for future in as_completed(futures):
                 try:
-                    result = future.result()
-                    processed_count += int(result.split()[1])
-                    _log.info(f"{'#'*50}\n{result} ({processed_count}/{total_pdfs} total)\n{'#'*50}")
+                    processed_count += int(future.result())
+                    _log.info("Processed chunk (%d/%d total)", processed_count, total_pdfs)
                 except Exception as e:
                     _log.error(f"Error processing chunk: {str(e)}")
                     raise
@@ -269,128 +219,101 @@ class PDFParser:
 
 
 class JsonReportProcessor:
-    def __init__(self, metadata_lookup: dict = None, debug_data_path: Path = None):
-        """Initialize the JSON report processor.
-
-        Args:
-            metadata_lookup (dict, optional): Dictionary mapping SHA1 to metadata. Defaults to None.
-            debug_data_path (Path, optional): Path for saving debug data. Defaults to None.
-        """
-        self.metadata_lookup = metadata_lookup or {}
-        self.debug_data_path = debug_data_path
-
-    def assemble_report(self, conv_result, normalized_data=None):
-        """Assemble the report using either normalized data or raw conversion result.
-
-        Args:
-            conv_result (ConversionResult): The conversion result object.
-            normalized_data (dict, optional): Normalized document data. Defaults to None.
-
-        Returns:
-            dict: Assembled report with metadata, content, tables, and pictures.
-        """
+    def assemble_report(self, conv_result, normalized_data=None, document_id=None, source_filename=None, sha256=None):
         data = normalized_data if normalized_data is not None else conv_result.document.export_to_dict()
         assembled_report = {}
-        assembled_report['metainfo'] = self.assemble_metainfo(data)
+        assembled_report['metainfo'] = self.assemble_metainfo(data, document_id=document_id, source_filename=source_filename, sha256=sha256)
         assembled_report['content'] = self.assemble_content(data)
-        assembled_report['tables'] = self.assemble_tables(conv_result.document.tables, data)
+        assembled_report['tables'] = self.assemble_tables(conv_result.document.tables, data, conv_result.document)
         assembled_report['pictures'] = self.assemble_pictures(data)
-        self.debug_data(data)
         return assembled_report
     
-    def assemble_metainfo(self, data):
-        """Assemble metadata for the report.
-
-        Args:
-            data (dict): Document data dictionary.
-
-        Returns:
-            dict: Metadata including SHA1 name, counts, and optional CSV metadata.
-        """
+    def assemble_metainfo(self, data, document_id=None, source_filename=None, sha256=None):
         metainfo = {}
-        sha1_name = data['origin']['filename'].rsplit('.', 1)[0]
-        metainfo['sha1_name'] = sha1_name
-        metainfo['pages_amount'] = len(data.get('pages', []))
-        metainfo['text_blocks_amount'] = len(data.get('texts', []))
-        metainfo['tables_amount'] = len(data.get('tables', []))
-        metainfo['pictures_amount'] = len(data.get('pictures', []))
-        metainfo['equations_amount'] = len(data.get('equations', []))
-        metainfo['footnotes_amount'] = len([t for t in data.get('texts', []) if t.get('label') == 'footnote'])
-        if self.metadata_lookup and sha1_name in self.metadata_lookup:
-            csv_meta = self.metadata_lookup[sha1_name]
-            metainfo['company_name'] = csv_meta['company_name']
+        origin = data.get('origin') or {}
+        filename = source_filename or origin.get('filename', 'unknown.pdf')
+        stem_value = Path(str(filename)).stem
+        metainfo['source_stem'] = stem_value
+        if document_id:
+            metainfo['document_id'] = document_id
+        if source_filename:
+            metainfo['source_filename'] = source_filename
+        if sha256:
+            metainfo['sha256'] = sha256
+        metainfo['pages_amount'] = len(data.get('content') or data.get('pages') or [])
+        metainfo['text_blocks_amount'] = len(data.get('texts') or [])
+        metainfo['tables_amount'] = len(data.get('tables') or [])
+        metainfo['pictures_amount'] = len(data.get('pictures') or [])
+        metainfo['equations_amount'] = len(data.get('equations') or [])
+        metainfo['footnotes_amount'] = len([t for t in (data.get('texts') or []) if isinstance(t, dict) and t.get('label') == 'footnote'])
         return metainfo
 
-    def process_table(self, table_data):
-        """Process table data into a string representation.
-
-        Args:
-            table_data: The table data to process.
-
-        Returns:
-            str: Processed table content.
-        """
-        return 'processed_table_content'
-
-    def debug_data(self, data):
-        """Save debug data to a JSON file if debug_data_path is set.
-
-        Args:
-            data (dict): Document data to save for debugging.
-        """
-        if self.debug_data_path is None:
-            return
-        doc_name = data['name']
-        path = self.debug_data_path / f"{doc_name}.json"
-        path.parent.mkdir(parents=True, exist_ok=True)    
-        with path.open("w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-
-    def expand_groups(self, body_children, groups):
-        """Expand group references in body children.
-
-        Args:
-            body_children (List): List of body content items.
-            groups (List): List of group definitions.
-
-        Returns:
-            List: Expanded list of body children with group references resolved.
-        """
+    def expand_groups(self, body_children, groups, data=None, _depth=0, _seen=None):
+        if groups is None:
+            groups = []
+        if _seen is None:
+            _seen = set()
         expanded_children = []
         for item in body_children:
             if isinstance(item, dict) and '$ref' in item:
                 ref = item['$ref']
-                ref_type, ref_num = ref.split('/')[-2:]
-                ref_num = int(ref_num)
+                try:
+                    ref_type, ref_num = ref.split('/')[-2:]
+                    ref_num = int(ref_num)
+                except (ValueError, AttributeError):
+                    _log.warning("Skipping malformed ref: %s", ref)
+                    expanded_children.append(item)
+                    continue
                 if ref_type == 'groups':
+                    if ref_num < 0 or ref_num >= len(groups):
+                        _log.warning("Skipping invalid group ref: %s", ref)
+                        expanded_children.append(item)
+                        continue
                     group = groups[ref_num]
+                    if not isinstance(group, dict):
+                        _log.warning("Skipping non-object group %s", ref)
+                        continue
+                    if ref_num in _seen or _depth > 10:
+                        _log.warning("Skipping cyclic or overly nested group ref: %s", ref)
+                        continue
                     group_id = ref_num
-                    group_name = group.get('name', '')
-                    group_label = group.get('label', '')
-                    for child in group['children']:
+                    group_name = group.get('name', '') or ''
+                    group_label = group.get('label', '') or ''
+                    nested = self.expand_groups(group.get('children') or [], groups, data, _depth + 1, _seen | {ref_num})
+                    for child in nested:
+                        if not isinstance(child, dict):
+                            continue
                         child_copy = child.copy()
-                        child_copy['group_id'] = group_id
-                        child_copy['group_name'] = group_name
-                        child_copy['group_label'] = group_label
+                        child_copy.setdefault('group_id', group_id)
+                        child_copy.setdefault('group_name', group_name)
+                        child_copy.setdefault('group_label', group_label)
                         expanded_children.append(child_copy)
                 else:
                     expanded_children.append(item)
+                    # Headings (DOCX, HTML) and tables (captions) nest further content.
+                    # Picture children are read by _process_picture_block.
+                    nodes = (data or {}).get(ref_type) or []
+                    if ref_type in ('texts', 'tables') and 0 <= ref_num < len(nodes) and _depth <= 10:
+                        children = nodes[ref_num].get('children') or []
+                        expanded_children.extend(self.expand_groups(children, groups, data, _depth + 1, _seen))
             else:
                 expanded_children.append(item)
         return expanded_children
     
+    @staticmethod
+    def _first_prov(item):
+        if not isinstance(item, dict):
+            return {}
+        prov = item.get('prov')
+        if not isinstance(prov, list) or not prov:
+            return {}
+        first = prov[0]
+        return first if isinstance(first, dict) else {}
+
     def _process_text_reference(self, ref_num, data):
-        """Helper method to process text references and create content items.
-
-        Args:
-            ref_num (int): Reference number for the text item.
-            data (dict): Document data dictionary.
-
-        Returns:
-            dict: Processed content item with text information.
-        """
-        text_item = data['texts'][ref_num]
-        item_type = text_item['label']
+        texts = data.get('texts') or []
+        text_item = texts[ref_num] if 0 <= ref_num < len(texts) and isinstance(texts[ref_num], dict) else {}
+        item_type = text_item.get('label') or 'text'
         content_item = {
             'text': text_item.get('text', ''),
             'type': item_type,
@@ -406,125 +329,179 @@ class JsonReportProcessor:
         return content_item
     
     def assemble_content(self, data):
-        """Assemble page content from document data.
-
-        Args:
-            data (dict): Document data dictionary.
-
-        Returns:
-            List[dict]: List of page dictionaries with content.
-        """
         pages = {}
-        body_children = data['body']['children']
+        for entry in data.get('content') or []:
+            if isinstance(entry, dict) and isinstance(entry.get('page'), int) and entry['page'] not in pages:
+                pages[entry['page']] = {
+                    'page': entry['page'],
+                    'content': [],
+                    'page_dimensions': entry.get('page_dimensions') or {}
+                }
+        last_page = min(pages) if pages else 1
+
+        def ensure_page(page_num):
+            if page_num not in pages:
+                pages[page_num] = {'page': page_num, 'content': [], 'page_dimensions': {}}
+            return pages[page_num]
+
+        body = data.get('body') or {}
+        body_children = body.get('children') or []
+        texts = data.get('texts') or []
+        tables = data.get('tables') or []
+        pictures = data.get('pictures') or []
         groups = data.get('groups', [])
-        expanded_body_children = self.expand_groups(body_children, groups)
+        expanded_body_children = self.expand_groups(body_children, groups, data)
         for item in expanded_body_children:
             if isinstance(item, dict) and '$ref' in item:
                 ref = item['$ref']
-                ref_type, ref_num = ref.split('/')[-2:]
-                ref_num = int(ref_num)
+                try:
+                    ref_type, ref_num = ref.split('/')[-2:]
+                    ref_num = int(ref_num)
+                except (ValueError, AttributeError):
+                    _log.warning("Skipping malformed ref: %s", ref)
+                    continue
                 if ref_type == 'texts':
-                    text_item = data['texts'][ref_num]
+                    if ref_num < 0 or ref_num >= len(texts):
+                        continue
+                    text_item = texts[ref_num]
                     content_item = self._process_text_reference(ref_num, data)
                     if 'group_id' in item:
                         content_item['group_id'] = item['group_id']
                         content_item['group_name'] = item['group_name']
                         content_item['group_label'] = item['group_label']
-                    if 'prov' in text_item and text_item['prov']:
-                        page_num = text_item['prov'][0]['page_no']
-                        if page_num not in pages:
-                            pages[page_num] = {
-                                'page': page_num,
-                                'content': [],
-                                'page_dimensions': text_item['prov'][0].get('bbox', {})
-                            }
-                        pages[page_num]['content'].append(content_item)
+                    prov = self._first_prov(text_item)
+                    if isinstance(prov.get('page_no'), int):
+                        page_num = prov['page_no']
+                        target = ensure_page(page_num)
+                    else:
+                        _log.warning("Text item %s has no provenance; assigning to page %s", ref_num, last_page)
+                        page_num = last_page
+                        target = ensure_page(page_num)
+                    last_page = page_num
+                    target['content'].append(content_item)
                 elif ref_type == 'tables':
-                    table_item = data['tables'][ref_num]
+                    if ref_num < 0 or ref_num >= len(tables):
+                        continue
+                    table_item = tables[ref_num]
                     content_item = {
                         'type': 'table',
                         'table_id': ref_num
                     }
-                    if 'prov' in table_item and table_item['prov']:
-                        page_num = table_item['prov'][0]['page_no']
-                        if page_num not in pages:
-                            pages[page_num] = {
-                                'page': page_num,
-                                'content': [],
-                                'page_dimensions': table_item['prov'][0].get('bbox', {})
-                            }
-                        pages[page_num]['content'].append(content_item)
+                    prov = self._first_prov(table_item)
+                    if isinstance(prov.get('page_no'), int):
+                        page_num = prov['page_no']
+                        target = ensure_page(page_num)
+                    else:
+                        _log.warning("Table item %s has no provenance; assigning to page %s", ref_num, last_page)
+                        page_num = last_page
+                        target = ensure_page(page_num)
+                    last_page = page_num
+                    target['content'].append(content_item)
                 elif ref_type == 'pictures':
-                    picture_item = data['pictures'][ref_num]
+                    if ref_num < 0 or ref_num >= len(pictures):
+                        continue
+                    picture_item = pictures[ref_num]
                     content_item = {
                         'type': 'picture',
-                        'picture_id': ref_num
+                        'picture_id': ref_num,
+                        'children': self._process_picture_block(picture_item, data) if isinstance(picture_item, dict) else []
                     }
-                    if 'prov' in picture_item and picture_item['prov']:
-                        page_num = picture_item['prov'][0]['page_no']
-                        if page_num not in pages:
-                            pages[page_num] = {
-                                'page': page_num,
-                                'content': [],
-                                'page_dimensions': picture_item['prov'][0].get('bbox', {})
-                            }
-                        pages[page_num]['content'].append(content_item)
+                    prov = self._first_prov(picture_item)
+                    if isinstance(prov.get('page_no'), int):
+                        page_num = prov['page_no']
+                        target = ensure_page(page_num)
+                    else:
+                        _log.warning("Picture item %s has no provenance; assigning to page %s", ref_num, last_page)
+                        page_num = last_page
+                        target = ensure_page(page_num)
+                    last_page = page_num
+                    target['content'].append(content_item)
         sorted_pages = [pages[page_num] for page_num in sorted(pages.keys())]
         return sorted_pages
 
-    def assemble_tables(self, tables, data):
-        """Assemble table data for the report.
-
-        Args:
-            tables (List): List of table objects from the conversion result.
-            data (dict): Document data dictionary.
-
-        Returns:
-            List[dict]: List of assembled table objects.
-        """
+    def assemble_tables(self, tables, data, document=None):
         assembled_tables = []
-        for i, table in enumerate(tables):
-            table_json_obj = table.model_dump()
-            table_md = self._table_to_md(table_json_obj)
-            table_html = table.export_to_html()
-            table_data = data['tables'][i]
-            table_page_num = table_data['prov'][0]['page_no']
-            table_bbox = table_data['prov'][0]['bbox']
-            table_bbox = [
-                table_bbox['l'],
-                table_bbox['t'], 
-                table_bbox['r'],
-                table_bbox['b']
-            ]
-            nrows = table_data['data']['num_rows']
-            ncols = table_data['data']['num_cols']
-            ref_num = table_data['self_ref'].split('/')[-1]
-            ref_num = int(ref_num)
-            table_obj = {
-                'table_id': ref_num,
-                'page': table_page_num,
-                'bbox': table_bbox,
-                '#-rows': nrows,
-                '#-cols': ncols,
-                'markdown': table_md,
-                'html': table_html,
-                'json': table_json_obj
-            }
-            assembled_tables.append(table_obj)
+        data_tables = [entry for entry in (data.get('tables') or []) if isinstance(entry, dict)]
+
+        def ref_of(entry):
+            if not isinstance(entry, dict):
+                return None
+            try:
+                return int(str(entry.get('self_ref', '')).split('/')[-1])
+            except (ValueError, AttributeError):
+                return None
+
+        objects = list(tables or [])
+        objects_by_ref = {}
+        dumped_by_index = []
+        for table in objects:
+            try:
+                dumped = table.model_dump()
+            except Exception:
+                dumped = {}
+            dumped_by_index.append(dumped)
+            dumped_ref = ref_of(dumped)
+            if dumped_ref is not None and dumped_ref not in objects_by_ref:
+                objects_by_ref[dumped_ref] = (table, dumped)
+        used_object_ids = set()
+        for i, table_data in enumerate(data_tables):
+            ref_num = ref_of(table_data)
+            matched = None
+            if ref_num is not None and ref_num in objects_by_ref:
+                matched = objects_by_ref[ref_num]
+                used_object_ids.add(id(matched[0]))
+            elif ref_num is None and i < len(objects):
+                candidate = objects[i]
+                if id(candidate) not in used_object_ids:
+                    matched = (candidate, dumped_by_index[i])
+                    used_object_ids.add(id(candidate))
+            if matched is not None:
+                table_obj_source, table_json_obj = matched
+                table_md = self._table_to_md(table_json_obj)
+                try:
+                    table_html = table_obj_source.export_to_html(doc=document)
+                except Exception:
+                    table_html = ""
+            else:
+                _log.warning("Table entry %d has no matching Docling object; synthesizing markdown from data grid", i)
+                table_json_obj = {"data": table_data.get('data') or {}}
+                table_md = self._table_to_md(table_json_obj)
+                table_html = ""
+            prov = self._first_prov(table_data)
+            # Formats without pages (DOCX, HTML) put all text on page 1, so tables belong there too.
+            table_page_num = prov.get('page_no') if isinstance(prov.get('page_no'), int) else 1
+            bbox = prov.get('bbox') or {}
+            if not isinstance(bbox, dict):
+                bbox = {}
+            table_bbox = [bbox.get('l', 0), bbox.get('t', 0), bbox.get('r', 0), bbox.get('b', 0)]
+            grid_data = table_data.get('data') or {}
+            if not isinstance(grid_data, dict):
+                grid_data = {}
+            if ref_num is None:
+                ref_num = i
+            assembled_tables.append(
+                {
+                    'table_id': ref_num,
+                    'page': table_page_num,
+                    'bbox': table_bbox,
+                    '#-rows': grid_data.get('num_rows', 0),
+                    '#-cols': grid_data.get('num_cols', 0),
+                    'markdown': table_md,
+                    'html': table_html,
+                    'json': table_json_obj,
+                }
+            )
+        for table in objects:
+            if id(table) in used_object_ids:
+                continue
+            _log.warning("Docling table object has no matching data entry; skipping")
         return assembled_tables
 
     def _table_to_md(self, table):
-        """Convert table data to markdown format.
-
-        Args:
-            table (dict): Table data dictionary.
-
-        Returns:
-            str: Markdown representation of the table.
-        """
         table_data = []
-        for row in table['data']['grid']:
-            table_row = [cell['text'] for cell in row]
+        grid = (table.get('data') or {}).get('grid') or []
+        for row in grid:
+            table_row = [cell.get('text', '') if isinstance(cell, dict) else '' for cell in row]
             table_data.append(table_row)
         if len(table_data) > 1 and len(table_data[0]) > 0:
             try:
@@ -543,26 +520,21 @@ class JsonReportProcessor:
         return md_table
 
     def assemble_pictures(self, data):
-        """Assemble picture data for the report.
-
-        Args:
-            data (dict): Document data dictionary.
-
-        Returns:
-            List[dict]: List of assembled picture objects.
-        """
         assembled_pictures = []
-        for i, picture in enumerate(data['pictures']):
+        for i, picture in enumerate(data.get('pictures') or []):
             children_list = self._process_picture_block(picture, data)
-            ref_num = picture['self_ref'].split('/')[-1]
-            ref_num = int(ref_num)
-            picture_page_num = picture['prov'][0]['page_no']
-            picture_bbox = picture['prov'][0]['bbox']
+            try:
+                ref_num = int(str(picture.get('self_ref', f'pictures/{i}')).split('/')[-1])
+            except ValueError:
+                ref_num = i
+            prov = (picture.get('prov') or [None])[0] or {}
+            picture_page_num = prov.get('page_no', 0)
+            picture_bbox = prov.get('bbox') or {}
             picture_bbox = [
-                picture_bbox['l'],
-                picture_bbox['t'], 
-                picture_bbox['r'],
-                picture_bbox['b']
+                picture_bbox.get('l', 0),
+                picture_bbox.get('t', 0),
+                picture_bbox.get('r', 0),
+                picture_bbox.get('b', 0)
             ]
             picture_obj = {
                 'picture_id': ref_num,
@@ -574,22 +546,18 @@ class JsonReportProcessor:
         return assembled_pictures
     
     def _process_picture_block(self, picture, data):
-        """Process picture block to extract associated text references.
-
-        Args:
-            picture (dict): Picture data dictionary.
-            data (dict): Document data dictionary.
-
-        Returns:
-            List[dict]: List of processed text content items associated with the picture.
-        """
         children_list = []
-        for item in picture['children']:
+        for item in picture.get('children') or []:
             if isinstance(item, dict) and '$ref' in item:
                 ref = item['$ref']
-                ref_type, ref_num = ref.split('/')[-2:]
-                ref_num = int(ref_num)
+                try:
+                    ref_type, ref_num = ref.split('/')[-2:]
+                    ref_num = int(ref_num)
+                except (ValueError, AttributeError):
+                    continue
                 if ref_type == 'texts':
-                    content_item = self._process_text_reference(ref_num, data)
-                    children_list.append(content_item)
+                    texts = data.get('texts') or []
+                    if 0 <= ref_num < len(texts):
+                        content_item = self._process_text_reference(ref_num, data)
+                        children_list.append(content_item)
         return children_list

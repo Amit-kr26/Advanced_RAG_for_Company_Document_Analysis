@@ -1,44 +1,82 @@
 [project]
-name = "Advanced_RAG_for_Company_Document_Analysis"
-version = "0.1.0"
-description = ""
+name = "advanced-rag-company-doc-analysis"
+version = "3.0.0"
+description = "Advanced RAG for company document analysis"
 authors = [
-    {name = "Amit-kr26",email = "amitkr97531@gmail.com"}
+    {name = "Amit-kr26", email = "amitkr97531@gmail.com"}
 ]
+license = {text = "MIT"}
 readme = "README.md"
-requires-python = ">=3.11,<4.0"
+requires-python = ">=3.12,<3.14"
 dependencies = [
-    "fastapi (>=0.115.12,<0.116.0)",
-    "uvicorn (>=0.34.2,<0.35.0)",
-    "aiohttp (==3.10.10)",
-    "tiktoken (==0.8.0)",
-    "python-dotenv (==1.0.1)",
-    "pydantic (==2.9.2)",
-    "openai (==1.51.2)",
-    "requests (==2.32.3)",
-    "tqdm (==4.66.5)",
-    "rank-bm25 (==0.2.2)",
-    "tabulate (==0.9.0)",
-    "docling (==2.14.0)",
-    "pyprojroot (==0.3.0)",
-    "pypdf2 (==3.0.1)",
-    "pandas (==2.2.3)",
-    "faiss-cpu (==1.9.0.post1)",
-    "langchain (==0.3.3)",
-    "json-repair (==0.35.0)",
-    "google-ai-generativelanguage (==0.6.15)",
-    "google-api-core (==2.24.1)",
-    "google-api-python-client (==2.160.0)",
-    "google-auth (==2.38.0)",
-    "google-auth-httplib2 (==0.2.0)",
-    "google-generativeai (==0.8.4)",
-    "googleapis-common-protos (==1.66.0)",
-    "click (==8.1.7)",
-    "httpx (==0.27.2)",
-    "python-multipart (>=0.0.20,<0.0.21)"
+    "fastapi>=0.168",
+    "uvicorn[standard]>=0.58",
+    "python-multipart>=0.0.37",
+    "python-dotenv>=1.0",
+    "pydantic>=2.14",
+    "openai>=3.0",
+    "httpx>=0.28",
+    "tenacity>=9.2",
+    "fastembed>=0.10",
+    "faiss-cpu>=1.16",
+    "rank-bm25>=0.2.2",
+    "numpy>=2.3",
+    "tabulate>=0.9",
+    "tiktoken>=0.14",
+    "langchain-text-splitters>=1.2",
+    "pypdfium2>=4.30",
+    "pillow>=11",
+    "arq>=0.28",
 ]
 
 
 [build-system]
-requires = ["poetry-core>=2.0.0,<3.0.0"]
-build-backend = "poetry.core.masonry.api"
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project.optional-dependencies]
+qdrant = [
+    "qdrant-client>=1.21",
+]
+mcp = [
+    "mcp>=2",
+]
+
+[dependency-groups]
+# Parsing uploads needs these; a read-only server can skip them with --no-group parsing.
+parsing = [
+    "docling[easyocr]>=2.159",
+    "torch>=2.12",
+    "torchvision>=0.27",
+]
+dev = [
+    "pytest (>=8,<10)",
+    "ruff (>=0.6,<1)",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src"]
+
+[tool.uv]
+default-groups = ["dev", "parsing"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
+ignore = ["B008", "B905"]  # FastAPI dependency defaults; zip lengths are equal by construction
+
+# CPU wheels: the default Linux wheels pull several GB of CUDA libraries.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
+torchvision = [{ index = "pytorch-cpu" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
